@@ -393,6 +393,7 @@ pub struct EvmCompiler {
     emit_observability: bool,
     emit_lowering: bool,
     emit_geas: bool,
+    emit_stack_plans: bool,
     cost_policy: Option<EvmCostPolicy>,
     max_runtime_bytes_override: Option<Option<usize>>,
     #[cfg(test)]
@@ -498,6 +499,20 @@ impl EvmCompiler {
     #[cfg(test)]
     pub(crate) fn with_test_initial_runtime_budget(mut self, budget: usize) -> Self {
         self.test_initial_runtime_budget = Some(budget);
+        self
+    }
+
+    /// Capture the operand stack plan of every function and export it in
+    /// [`SectionObservability::stack_plans`](crate::object::SectionObservability::stack_plans).
+    ///
+    /// The plan only appears in observability data, so this has an effect only together with
+    /// [`Self::with_observability`]: without it nothing is captured. Capturing records what the
+    /// stack allocator decided and does not change a decision: section bytes and PC maps are the
+    /// same with it on and off, which the tests check over the EVM test fixtures. It is off by
+    /// default and costs nothing then. The plans are meant for code compiled at
+    /// [`OptLevel::O0`]; see [`StackPlan`](crate::isa::evm::stack_plan::StackPlan) for the scope.
+    pub fn with_stack_plans(mut self, on: bool) -> Self {
+        self.emit_stack_plans = on;
         self
     }
 }
@@ -677,7 +692,8 @@ impl Backend for EvmCompiler {
             None
         };
         let backend = evm_backend_for_module(module, options.opt_level, policy, max_runtime_bytes)?
-            .with_lowering_record(self.emit_lowering);
+            .with_lowering_record(self.emit_lowering)
+            .with_stackify_trace_capture(self.emit_stack_plans && self.emit_observability);
         let opts = CompileOptions {
             emit_symtab: self.emit_symbol_table,
             emit_observability: self.emit_observability,
@@ -696,7 +712,8 @@ impl Backend for EvmCompiler {
         let fallback_policy = EvmCostPolicy::min_size().with_max_runtime_bytes(None);
         let backend =
             evm_backend_for_module(module, options.opt_level, Some(fallback_policy), None)?
-                .with_lowering_record(self.emit_lowering);
+                .with_lowering_record(self.emit_lowering)
+                .with_stackify_trace_capture(self.emit_stack_plans && self.emit_observability);
         let opts = CompileOptions {
             emit_symtab: self.emit_symbol_table,
             emit_observability: self.emit_observability,
@@ -788,6 +805,13 @@ impl EvmCompile {
 
     pub fn with_observability(mut self, on: bool) -> Self {
         self.inner.backend = self.inner.backend.with_observability(on);
+        self
+    }
+
+    /// Export the operand stack plan; see [`EvmCompiler::with_stack_plans`]. Has an effect only
+    /// together with [`Self::with_observability`].
+    pub fn with_stack_plans(mut self, on: bool) -> Self {
+        self.inner.backend = self.inner.backend.with_stack_plans(on);
         self
     }
 
