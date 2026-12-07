@@ -2422,6 +2422,8 @@ impl_evm_no_result_rule!(
     evm::EvmReturnCode,
     evm::EvmRevert,
     evm::EvmSelfDestruct,
+    evm::EvmApprove,
+    evm::EvmFrameDataCopy,
 );
 
 macro_rules! impl_evm_arithmetic_rule {
@@ -2554,6 +2556,10 @@ impl_evm_general_result_rule!(
     evm::EvmDelegateCall,
     evm::EvmCreate2,
     evm::EvmStaticCall,
+    evm::EvmTxParam,
+    evm::EvmFrameDataLoad,
+    evm::EvmFrameParam,
+    evm::EvmHasClaim,
 );
 
 impl FunctionVerifier<'_> {

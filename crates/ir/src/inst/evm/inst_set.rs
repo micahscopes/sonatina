@@ -174,4 +174,10 @@ pub struct EvmInstSet(
     evm::EvmRevert,
     evm::EvmSelfDestruct,
     evm::EvmMalloc,
+    evm::EvmApprove,
+    evm::EvmTxParam,
+    evm::EvmFrameDataLoad,
+    evm::EvmFrameDataCopy,
+    evm::EvmFrameParam,
+    evm::EvmHasClaim,
 );
