@@ -272,6 +272,9 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmGas(_)
         | EvmInstKind::EvmTload(_)
         | EvmInstKind::EvmCreate(_)
+        | EvmInstKind::EvmTxParam(_)
+        | EvmInstKind::EvmFrameDataLoad(_)
+        | EvmInstKind::EvmFrameParam(_)
         | EvmInstKind::EvmCreate2(_) => true,
         // A narrow value sign-extended to 256 bits. Its operands share the result type, so at
         // `i1` it gives 0 or 1.
@@ -337,7 +340,8 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmSsubsat(_)
         | EvmInstKind::EvmUmulsat(_)
         | EvmInstKind::EvmSmulsat(_) => false,
-        // 0 or 1: comparisons and the success flag of a call.
+        // 0 or 1: comparisons, the success flag of a call, and the flags of `evm_has_claim` and
+        // `evm_set_code_from`.
         EvmInstKind::Lt(_)
         | EvmInstKind::Gt(_)
         | EvmInstKind::Slt(_)
@@ -352,7 +356,9 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmCall(_)
         | EvmInstKind::EvmCallCode(_)
         | EvmInstKind::EvmDelegateCall(_)
-        | EvmInstKind::EvmStaticCall(_) => false,
+        | EvmInstKind::EvmStaticCall(_)
+        | EvmInstKind::EvmHasClaim(_)
+        | EvmInstKind::EvmSetCodeFrom(_) => false,
         // A value passed on from elsewhere, which its producer made a value of its type: a phi
         // input, a returned value, the argument of `black_box`, or a member an insert or a typed
         // store put there.
@@ -424,7 +430,9 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmReturn(_)
         | EvmInstKind::EvmReturnCode(_)
         | EvmInstKind::EvmRevert(_)
-        | EvmInstKind::EvmSelfDestruct(_) => false,
+        | EvmInstKind::EvmSelfDestruct(_)
+        | EvmInstKind::EvmApprove(_)
+        | EvmInstKind::EvmFrameDataCopy(_) => false,
     }
 }
 

@@ -43,7 +43,6 @@ use sonatina_ir::{
     module::{InlineHint, Module},
 };
 use sonatina_parser::{ParsedModule, parse_module};
-use sonatina_triple::{Architecture, OperatingSystem, Vendor};
 use sonatina_verifier::{VerificationLevel, VerifierConfig, verify_module, verify_module_or_panic};
 use std::{
     collections::HashMap,
@@ -2208,25 +2207,21 @@ fn test_evm(fixture: Fixture<&str>) {
         EvmOptPipeline::Os | EvmOptPipeline::O2 => StackifySearchProfile::Exact,
     };
 
-    let backend = EvmBackend::new(Evm::new(sonatina_triple::TargetTriple {
-        architecture: Architecture::Evm,
-        vendor: Vendor::Ethereum,
-        operating_system: OperatingSystem::Evm(sonatina_triple::EvmVersion::Osaka),
-    }))
-    .with_stackify_reach_depth(stackify_reach_depth)
-    .with_late_cleanup_profile(match opt_pipeline {
-        EvmOptPipeline::O0 => LateCleanupProfile::Off,
-        EvmOptPipeline::O1 => LateCleanupProfile::Speed,
-        EvmOptPipeline::Os => LateCleanupProfile::Size,
-        EvmOptPipeline::O2 => LateCleanupProfile::Speed,
-    })
-    .with_stackify_search_profile(stackify_search_profile)
-    .with_stackify_trace_capture(emit_stackify_trace)
-    .with_immediate_materialization_mode(match opt_pipeline {
-        EvmOptPipeline::Os => ImmediateMaterializationMode::Size,
-        EvmOptPipeline::O2 => ImmediateMaterializationMode::Balanced,
-        EvmOptPipeline::O0 | EvmOptPipeline::O1 => ImmediateMaterializationMode::Gas,
-    });
+    let backend = EvmBackend::new(Evm::new(parsed.module.ctx.triple))
+        .with_stackify_reach_depth(stackify_reach_depth)
+        .with_late_cleanup_profile(match opt_pipeline {
+            EvmOptPipeline::O0 => LateCleanupProfile::Off,
+            EvmOptPipeline::O1 => LateCleanupProfile::Speed,
+            EvmOptPipeline::Os => LateCleanupProfile::Size,
+            EvmOptPipeline::O2 => LateCleanupProfile::Speed,
+        })
+        .with_stackify_search_profile(stackify_search_profile)
+        .with_stackify_trace_capture(emit_stackify_trace)
+        .with_immediate_materialization_mode(match opt_pipeline {
+            EvmOptPipeline::Os => ImmediateMaterializationMode::Size,
+            EvmOptPipeline::O2 => ImmediateMaterializationMode::Balanced,
+            EvmOptPipeline::O0 | EvmOptPipeline::O1 => ImmediateMaterializationMode::Gas,
+        });
 
     let prepared = backend.prepare_section(SectionWorkModule::from_roots(
         &parsed.module,

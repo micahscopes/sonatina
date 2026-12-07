@@ -84,6 +84,13 @@ frontend contract.
   higher-IR semantics returns `code[off..off+len]` directly without touching IR
   memory. It lowers to `CODECOPY 0 off len; RETURN 0 len` at machine lowering,
   preserving E2 for contract init sections with zero immutable slots.
+- **E6.** `evm_frame_data_copy dst data_offset len frame_idx` writes `[dst, dst + len)`
+  like `evm_calldata_copy dst data_offset len`, from the data of another frame
+  of a frame transaction. `evm_approve addr len scope` ends the call like
+  `evm_return addr len`: it returns `[addr, addr + len)`, and it also commits
+  transaction-level state, so it is a committing exit and never a pure one. Its
+  payload write gets none of the terminal-payload exemptions of `evm_return`
+  and `evm_revert` described under E2. Both need `evm-ethereum-bogota`.
 
 ## Undefined Behavior (Complete List)
 
