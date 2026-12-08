@@ -337,6 +337,8 @@ impl EvmMachineFunctionLowering<'_> {
             EvmMachineInstKind::EvmFrameDataCopy(_) => basic_op(ctx, &[OpCode::FRAMEDATACOPY]),
             EvmMachineInstKind::EvmFrameParam(_) => basic_op(ctx, &[OpCode::FRAMEPARAM]),
             EvmMachineInstKind::EvmHasClaim(_) => basic_op(ctx, &[OpCode::HASCLAIM]),
+            EvmMachineInstKind::EvmTxTrace(_) => basic_op(ctx, &[OpCode::TXTRACE]),
+            EvmMachineInstKind::EvmEventDataCopy(_) => basic_op(ctx, &[OpCode::EVENTDATACOPY]),
             EvmMachineInstKind::GetFunctionPtr(get_fn) => {
                 let func = *get_fn.func();
                 emit_pre_actions(ctx, alloc.pre_inst(insn));

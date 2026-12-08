@@ -159,7 +159,11 @@ pub enum OpCode {
     FRAMEPARAM = 0xB3,
     /// EIP-8141 (draft as of 2026-12-05).
     HASCLAIM = 0xB4,
-    // B5-EF unused
+    /// EIP-7906 (draft), which builds on EIP-8141.
+    TXTRACE = 0xB6,
+    /// EIP-7906 (draft), which builds on EIP-8141.
+    EVENTDATACOPY = 0xB7,
+    // B5 and B8-EF unused
     CREATE = 0xF0,
     CALL = 0xF1,
     CALLCODE = 0xF2,
