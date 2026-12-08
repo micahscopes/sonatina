@@ -1,0 +1,27 @@
+#! evm.config: { bytecode_hex: true, opt: 2 }
+#! Transaction trace (EIP-7906) instructions, as of the draft specification. revm 18
+#! has none of these opcodes, so this fixture compiles and snapshots the bytecode and
+#! runs no evm.case. TXTRACE pops the parameter and then the index. EVENTDATACOPY pops
+#! the event index, the memory start, the data offset and the size, in that order.
+
+target = "evm-ethereum-bogota"
+
+# An assertion entry: read the number of changed storage slots, read the data size of the
+# event that the calldata names, copy 32 bytes of that data at offset 64 into memory 128 and
+# return the memory.
+func public %runtime() {
+    block0:
+        v0.i256 = evm_tx_trace 1.i256 0.i256;
+        v1.i256 = evm_calldata_load 0.i256;
+        v2.i256 = evm_tx_trace 24.i256 v1;
+        evm_event_data_copy v1 128.i256 64.i256 32.i256;
+        evm_sstore 5.i256 v2;
+        evm_mstore 0.i256 v0;
+        evm_return 0.i256 160.i256;
+}
+
+object @Contract {
+  section runtime {
+    entry %runtime;
+  }
+}

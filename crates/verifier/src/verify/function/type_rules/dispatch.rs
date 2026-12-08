@@ -2424,6 +2424,7 @@ impl_evm_no_result_rule!(
     evm::EvmSelfDestruct,
     evm::EvmApprove,
     evm::EvmFrameDataCopy,
+    evm::EvmEventDataCopy,
 );
 
 macro_rules! impl_evm_arithmetic_rule {
@@ -2561,6 +2562,7 @@ impl_evm_general_result_rule!(
     evm::EvmFrameParam,
     evm::EvmHasClaim,
     evm::EvmSetCodeFrom,
+    evm::EvmTxTrace,
 );
 
 impl FunctionVerifier<'_> {

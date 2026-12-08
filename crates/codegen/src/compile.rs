@@ -564,6 +564,72 @@ object @Contract {
         assert!(runtime.1.bytes.contains(&0xB0), "TXPARAM byte is emitted");
     }
 
+    /// A one-function object whose runtime reads a transaction trace value and
+    /// copies event data into memory, both of which need the `bogota` fork.
+    fn tx_trace_source(target: &str) -> String {
+        format!(
+            r#"
+target = "{target}"
+
+func public %runtime() {{
+    block0:
+        v0.i256 = evm_tx_trace 17.i256 1.i256;
+        evm_event_data_copy 0.i256 0.i256 0.i256 32.i256;
+        mstore 32.i256 v0 i256;
+        evm_return 0.i256 64.i256;
+}}
+
+object @Contract {{
+  section runtime {{
+    entry %runtime;
+  }}
+}}
+"#
+        )
+    }
+
+    #[test]
+    fn transaction_trace_instructions_are_rejected_before_bogota() {
+        for fork in ["osaka", "amsterdam"] {
+            let target = format!("evm-ethereum-{fork}");
+            let errors = compile_source(&tx_trace_source(&target))
+                .expect_err("EIP-7906 instructions need bogota");
+            let messages: Vec<_> = errors
+                .iter()
+                .map(|error| match error {
+                    ObjectCompileError::UnsupportedTarget { message, .. } => message.as_str(),
+                    other => panic!("unexpected error {other:?}"),
+                })
+                .collect();
+            assert_eq!(messages.len(), 2, "{fork}: {messages:?}");
+            for inst in ["evm_tx_trace", "evm_event_data_copy"] {
+                let message = messages
+                    .iter()
+                    .find(|m| m.contains(inst))
+                    .unwrap_or_else(|| panic!("{fork}: no error for {inst}: {messages:?}"));
+                for part in ["%runtime", "bogota", fork] {
+                    assert!(message.contains(part), "`{part}` missing from: {message}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transaction_trace_instructions_are_accepted_on_bogota() {
+        let artifacts =
+            compile_source(&tx_trace_source("evm-ethereum-bogota")).expect("bogota compiles");
+        let runtime = artifacts[0]
+            .sections
+            .iter()
+            .find(|(name, _)| name.0 == "runtime")
+            .expect("runtime section exists");
+        assert!(runtime.1.bytes.contains(&0xB6), "TXTRACE byte is emitted");
+        assert!(
+            runtime.1.bytes.contains(&0xB7),
+            "EVENTDATACOPY byte is emitted"
+        );
+    }
+
     #[test]
     fn post_opt_provenance_stamping_is_metadata_only() {
         let mut compile = EvmCompile::new(module_for_evm(EvmVersion::Osaka));

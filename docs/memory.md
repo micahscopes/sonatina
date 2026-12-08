@@ -91,6 +91,12 @@ frontend contract.
   transaction-level state, so it is a committing exit and never a pure one. Its
   payload write gets none of the terminal-payload exemptions of `evm_return`
   and `evm_revert` described under E2. Both need `evm-ethereum-bogota`.
+- **E7.** `evm_event_data_copy index dst data_offset len` writes `[dst, dst + len)`
+  from the data of event `index` of the transaction (EIP-7906), like
+  `evm_frame_data_copy`. A range past the end of the data halts instead of being
+  zero-padded. Its `index` operand is the first operand and the top of the stack,
+  where `evm_frame_data_copy` takes its frame index last. It needs
+  `evm-ethereum-bogota`.
 
 ## Undefined Behavior (Complete List)
 

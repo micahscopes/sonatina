@@ -1,0 +1,24 @@
+---
+source: crates/codegen/tests/evm.rs
+expression: opt_ir_snapshot
+input_file: test_files/evm/tx_trace.sntn
+---
+target = "evm-ethereum-bogota"
+
+func public %runtime() {
+    block0:
+        v0.i256 = evm_tx_trace 1.i256 0.i256;
+        v1.i256 = evm_calldata_load 0.i256;
+        v2.i256 = evm_tx_trace 24.i256 v1;
+        evm_event_data_copy v1 128.i256 64.i256 32.i256;
+        evm_sstore 5.i256 v2;
+        evm_mstore 0.i256 v0;
+        evm_return 0.i256 160.i256;
+}
+
+
+object @Contract {
+    section runtime {
+        entry %runtime;
+    }
+}

@@ -12,13 +12,13 @@ use crate::{
             EvmAddress, EvmApprove, EvmBalance, EvmBaseFee, EvmBlobBaseFee, EvmBlobHash,
             EvmBlockHash, EvmCall, EvmCallCode, EvmCallValue, EvmCalldataCopy, EvmCalldataLoad,
             EvmCalldataSize, EvmCaller, EvmChainId, EvmCodeCopy, EvmCodeLoad, EvmCodeSize,
-            EvmCoinBase, EvmCreate, EvmCreate2, EvmDelegateCall, EvmExtCodeCopy, EvmExtCodeHash,
-            EvmExtCodeSize, EvmFrameDataCopy, EvmGas, EvmGasLimit, EvmGasPrice, EvmInvalid,
-            EvmKeccak256, EvmLog0, EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc, EvmMcopy,
-            EvmMload, EvmMloadBytes, EvmMsize, EvmMstore, EvmMstore8, EvmNumber, EvmOrigin,
-            EvmPrevRandao, EvmReturn, EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize,
-            EvmRevert, EvmSelfBalance, EvmSelfDestruct, EvmSload, EvmSstore, EvmStaticCall,
-            EvmStop, EvmTimestamp, EvmTload, EvmTstore,
+            EvmCoinBase, EvmCreate, EvmCreate2, EvmDelegateCall, EvmEventDataCopy, EvmExtCodeCopy,
+            EvmExtCodeHash, EvmExtCodeSize, EvmFrameDataCopy, EvmGas, EvmGasLimit, EvmGasPrice,
+            EvmInvalid, EvmKeccak256, EvmLog0, EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc,
+            EvmMcopy, EvmMload, EvmMloadBytes, EvmMsize, EvmMstore, EvmMstore8, EvmNumber,
+            EvmOrigin, EvmPrevRandao, EvmReturn, EvmReturnCode, EvmReturnDataCopy,
+            EvmReturnDataSize, EvmRevert, EvmSelfBalance, EvmSelfDestruct, EvmSload, EvmSstore,
+            EvmStaticCall, EvmStop, EvmTimestamp, EvmTload, EvmTstore,
         },
     },
     isa::evm::space::{CALLDATA, CODE, MEMORY, RETURNDATA, STORAGE, TRANSIENT},
@@ -747,6 +747,14 @@ fn classify_declared_effects_with<S: EffectSink>(
         // is not calldata, so it has no address space. It is modeled like the
         // other environment copies (`evm_ext_code_copy`): a memory write and an
         // observation.
+        sink.write_range(MEMORY, *copy.dst_addr(), *copy.len());
+        sink.add_other(OtherEffects::OBSERVE);
+        return sink.finish();
+    }
+
+    if let Some(copy) = dfg.downcast::<&EvmEventDataCopy>(inst_id) {
+        // Event data is transaction context that no instruction writes, so it has no
+        // address space. It is modeled like `evm_frame_data_copy`.
         sink.write_range(MEMORY, *copy.dst_addr(), *copy.len());
         sink.add_other(OtherEffects::OBSERVE);
         return sink.finish();
@@ -1601,6 +1609,25 @@ mod tests {
         builder.insert_inst_no_result_with(|| Return::new_single(is, arg));
         builder.seal_all();
         let effects = effects_for_inst::<EvmFrameDataCopy>(&builder.func);
+
+        assert_eq!(effects.accesses.len(), 1);
+        assert!(has_access(&effects, MEMORY, AccessKind::Write));
+        assert!(!has_access(&effects, CALLDATA, AccessKind::Read));
+        assert!(effects.other.contains(OtherEffects::OBSERVE));
+    }
+
+    #[test]
+    fn event_data_copy_writes_memory_like_frame_data_copy() {
+        let mb = test_module_builder();
+        let (evm, mut builder) = test_func_builder(&mb, &[Type::I256], Type::I256);
+        let is = evm.inst_set();
+        let block = builder.append_block();
+        builder.switch_to_block(block);
+        let arg = builder.func.arg_values[0];
+        builder.insert_inst_no_result_with(|| EvmEventDataCopy::new(is, arg, arg, arg, arg));
+        builder.insert_inst_no_result_with(|| Return::new_single(is, arg));
+        builder.seal_all();
+        let effects = effects_for_inst::<EvmEventDataCopy>(&builder.func);
 
         assert_eq!(effects.accesses.len(), 1);
         assert!(has_access(&effects, MEMORY, AccessKind::Write));
