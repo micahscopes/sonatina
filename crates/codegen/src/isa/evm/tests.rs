@@ -5584,3 +5584,47 @@ fn approve_pushes_scope_first_and_ends_the_function() {
         "nothing follows evm_approve: {bytes:02x?}"
     );
 }
+
+#[test]
+fn transaction_trace_opcode_bytes_follow_the_draft() {
+    for (op, byte) in [(OpCode::TXTRACE, 0xB6), (OpCode::EVENTDATACOPY, 0xB7)] {
+        assert_eq!(op as u8, byte, "{op:?}");
+    }
+}
+
+/// The stack order is that of `txtraceStep` and `eventdatacopyStep` of the Lean
+/// reference: `TXTRACE` pops `param` and then `index`, and `EVENTDATACOPY` pops
+/// `index`, then the memory start, then the data offset and then the size. The
+/// first operand of each instruction is the top of the stack.
+#[test]
+fn transaction_trace_instructions_push_operands_top_of_stack_last() {
+    const PUSH1: u8 = OpCode::PUSH1 as u8;
+    for (name, body, expected) in [
+        (
+            "tx_trace",
+            "v0.i256 = evm_tx_trace 3.i256 5.i256;\n evm_sstore 1.i256 v0;\n evm_stop;",
+            &[PUSH1, 0x05, PUSH1, 0x03, OpCode::TXTRACE as u8][..],
+        ),
+        (
+            "event_data_copy",
+            "evm_event_data_copy 17.i256 34.i256 51.i256 68.i256;\n evm_stop;",
+            &[
+                PUSH1,
+                68,
+                PUSH1,
+                51,
+                PUSH1,
+                34,
+                PUSH1,
+                17,
+                OpCode::EVENTDATACOPY as u8,
+            ][..],
+        ),
+    ] {
+        let bytes = bogota_entry_bytes(body);
+        assert!(
+            contains_subsequence(&bytes, expected),
+            "{name}: expected {expected:02x?} in {bytes:02x?}"
+        );
+    }
+}
