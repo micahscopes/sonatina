@@ -266,6 +266,7 @@ fn opcode_stack_summary(op: OpCode) -> StackSummary {
             min_before: 1,
             delta: -1,
         },
+        // SETSELFDELEGATE shares SETCODEFROM's byte and stack effect.
         OpCode::SETCODEFROM | OpCode::TXPARAM => StackSummary {
             min_before: 1,
             delta: 0,

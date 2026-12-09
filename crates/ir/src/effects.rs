@@ -18,8 +18,8 @@ use crate::{
             EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc, EvmMcopy, EvmMload, EvmMloadBytes,
             EvmMsize, EvmMstore, EvmMstore8, EvmNumber, EvmOrigin, EvmPrevRandao, EvmReturn,
             EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize, EvmRevert, EvmSelfBalance,
-            EvmSelfDestruct, EvmSetCodeFrom, EvmSload, EvmSstore, EvmStaticCall, EvmStop,
-            EvmTimestamp, EvmTload, EvmTstore, EvmTxParam, EvmTxTrace,
+            EvmSelfDestruct, EvmSetCodeFrom, EvmSetSelfDelegate, EvmSload, EvmSstore,
+            EvmStaticCall, EvmStop, EvmTimestamp, EvmTload, EvmTstore, EvmTxParam, EvmTxTrace,
         },
     },
     isa::evm::space::{CALLDATA, CODE, MEMORY, RETURNDATA, STORAGE, TRANSIENT},
@@ -774,6 +774,8 @@ record_effects! {
     // of which is an address space, and it touches no memory, storage or
     // transient storage.
     EvmSetCodeFrom => |_, _, _, sink| sink.add_other(OtherEffects::OBSERVE | OtherEffects::MUTATE);
+    // Checks the current delegation and schedules a pending account-state write.
+    EvmSetSelfDelegate => |_, _, _, sink| sink.add_other(OtherEffects::OBSERVE | OtherEffects::MUTATE);
 }
 
 fn record_external_call_effects(

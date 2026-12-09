@@ -74,6 +74,7 @@ Sonatina currently performs the following optimizations:
 - Accepted targets are `evm-ethereum-osaka` and later forks: `evm-ethereum-amsterdam` (the Osaka instruction set) and `evm-ethereum-bogota`. Older forks are rejected.
 - `evm_tx_param`, `evm_frame_data_load`, `evm_frame_data_copy`, `evm_frame_param`, `evm_has_claim` and `evm_approve` (EIP-8141, frame transactions) and `evm_set_code_from` (EIP-8298) need `evm-ethereum-bogota`. Their opcode bytes follow the draft specifications as of 2026-12-05 and may change. Compiling a module for an earlier fork that contains one of them is an error.
 - `evm_tx_trace` and `evm_event_data_copy` (EIP-7906, transaction trace, which builds on frame transactions) also need `evm-ethereum-bogota`. The proposal is under consideration for the fork and is not in its first test network, so their opcode bytes may change. Both halt unless they run in an assertion frame of a frame transaction.
+- `evm_set_self_delegate` (EIP-7851) requires `evm-ethereum-bogota`. It pops a delegate address and pushes the success flag at opcode byte `0xA7`. EIP-7851 and EIP-8298 claim the same byte, and which proposal a network implements is outside the backend's knowledge.
 - Stack layout is determined via symbolic execution. Unreachable values are spilled to memory as needed.
 - Memory planner and memory reuse optimization: shared ephemeral memory region for short-lived values, stable regions with static offsets for non-recursive code, dynamic call frames for recursive code.
 

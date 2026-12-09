@@ -23,6 +23,7 @@ fn frame_transaction_instructions_accept_word_operands() {
         "v0.i256 = evm_frame_param 0.i256 4.i256;\n evm_stop;",
         "v0.i256 = evm_has_claim 1.i256 2.i256 3.i256;\n evm_stop;",
         "v0.i256 = evm_set_code_from 1.i256;\n evm_stop;",
+        "v0.i256 = evm_set_self_delegate 1.i256;\n evm_stop;",
         "v0.i256 = evm_tx_trace 4.i256 0.i256;\n evm_stop;",
         "evm_event_data_copy 0.i256 0.i256 0.i256 32.i256;\n evm_stop;",
         "evm_approve 0.i256 0.i256 2.i256;",
@@ -39,6 +40,7 @@ fn results_are_words_or_pointers_not_aggregates() {
         ("evm_frame_param", "0.i256 4.i256"),
         ("evm_has_claim", "1.i256 2.i256 3.i256"),
         ("evm_set_code_from", "1.i256"),
+        ("evm_set_self_delegate", "1.i256"),
         ("evm_tx_trace", "4.i256 0.i256"),
     ] {
         for (ty, ok) in [("i256", true), ("i8", true), ("[i8; 2]", false)] {
@@ -52,6 +54,7 @@ fn results_are_words_or_pointers_not_aggregates() {
 fn operands_must_be_integral_or_pointer() {
     for body in [
         "v0.i256 = evm_tx_param zero.[i8; 2];\n evm_stop;",
+        "v0.i256 = evm_set_self_delegate zero.[i8; 2];\n evm_stop;",
         "evm_approve 0.i256 0.i256 zero.[i8; 2];",
         "v0.i256 = evm_tx_trace zero.[i8; 2] 0.i256;\n evm_stop;",
         "evm_event_data_copy 0.i256 0.i256 0.i256 zero.[i8; 2];\n evm_stop;",

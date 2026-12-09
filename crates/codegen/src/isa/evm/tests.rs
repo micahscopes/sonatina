@@ -5486,6 +5486,7 @@ block2:
 fn frame_transaction_opcode_bytes_follow_the_drafts() {
     for (op, byte) in [
         (OpCode::SETCODEFROM, 0xA7),
+        (OpCode::SETSELFDELEGATE, 0xA7),
         (OpCode::APPROVE, 0xAA),
         (OpCode::TXPARAM, 0xB0),
         (OpCode::FRAMEDATALOAD, 0xB1),
@@ -5633,4 +5634,25 @@ fn transaction_trace_instructions_push_operands_top_of_stack_last() {
             "{name}: expected {expected:02x?} in {bytes:02x?}"
         );
     }
+}
+
+#[test]
+fn set_self_delegate_consumes_the_address_and_produces_a_word() {
+    let bytes = bogota_entry_bytes(
+        "v0.i256 = evm_set_self_delegate 119.i256;\n evm_sstore 1.i256 v0;\n evm_stop;",
+    );
+    let expected = [
+        OpCode::PUSH1 as u8,
+        119,
+        0xa7,
+        OpCode::PUSH1 as u8,
+        1,
+        OpCode::SSTORE as u8,
+    ];
+    assert!(
+        bytes
+            .windows(expected.len())
+            .any(|window| window == expected),
+        "{bytes:02x?}"
+    );
 }

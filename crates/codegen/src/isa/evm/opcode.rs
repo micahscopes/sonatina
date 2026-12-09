@@ -181,3 +181,9 @@ pub enum OpCode {
     INVALID = 0xFE,
     SELFDESTRUCT = 0xFF,
 }
+
+impl OpCode {
+    /// EIP-7851 and EIP-8298 claim the same byte. Which proposal a network
+    /// implements is outside the backend's knowledge.
+    pub const SETSELFDELEGATE: Self = Self::SETCODEFROM;
+}

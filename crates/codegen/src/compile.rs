@@ -536,6 +536,21 @@ object @Contract {{
     }
 
     #[test]
+    fn set_self_delegate_requires_bogota() {
+        for fork in ["osaka", "amsterdam"] {
+            let source = frame_tx_source(&format!("evm-ethereum-{fork}"))
+                .replace("evm_tx_param 8.i256", "evm_set_self_delegate 119.i256");
+            let errors = compile_source(&source).expect_err("SETSELFDELEGATE needs bogota");
+            let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+                panic!("expected one unsupported target error, got {errors:?}");
+            };
+            for part in ["evm_set_self_delegate", "bogota", fork] {
+                assert!(message.contains(part), "`{part}` missing from: {message}");
+            }
+        }
+    }
+
+    #[test]
     fn every_offending_instruction_is_reported() {
         let source = r#"
 target = "evm-ethereum-amsterdam"

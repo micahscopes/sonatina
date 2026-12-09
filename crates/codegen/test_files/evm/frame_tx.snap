@@ -9,9 +9,15 @@ object: Contract
   section runtime: 45 bytes
   total: 45 bytes
 
+object: DelegateContract
+  section runtime: 4 bytes
+  total: 4 bytes
+
 functions:
   mem: global_dyn_base=0x40 arena_base=0x40 scratch_peak_words=0 stable_chain_peak_words=0
   runtime: ir_blocks=3 ir_insts=12 vcode_ops=32 fixups=1 imm_bytes=11
+    mem: scratch_words=0 stable_words=0 stable_mode=None entry_abs_words=0 abs_words_end=0
+  delegate: ir_blocks=1 ir_insts=2 vcode_ops=3 fixups=0 imm_bytes=1
     mem: scratch_words=0 stable_words=0 stable_mode=None entry_abs_words=0 abs_words_end=0
 
 evm:

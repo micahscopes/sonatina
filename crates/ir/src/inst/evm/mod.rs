@@ -565,9 +565,9 @@ pub struct EvmMalloc {
 }
 
 // The instructions below follow the draft specifications EIP-8141 (frame
-// transactions) and EIP-8298 (SETCODEFROM) as of 2026-12-05. Their opcode
+// transactions), EIP-8298 (SETCODEFROM) and EIP-7851 (SETSELFDELEGATE). Their opcode
 // byte values may change with the drafts. Each instruction other than
-// `EvmSetCodeFrom` halts when executed outside a frame transaction. All of them
+// `EvmSetCodeFrom` and `EvmSetSelfDelegate` halts outside a frame transaction. All
 // require the `bogota` target (see `crate::isa::evm::min_evm_version`).
 
 /// `APPROVE` (EIP-8141): end the current call successfully, returning memory
@@ -655,6 +655,16 @@ pub struct EvmHasClaim {
 #[inst(side_effect(crate::inst::SideEffect::Write))]
 pub struct EvmSetCodeFrom {
     source: ValueId,
+}
+
+/// `SETSELFDELEGATE` (EIP-7851) schedules an ECDSA-disabled delegation to
+/// the low 160 bits of `delegate` for the current account. Returns `1` on
+/// success or `0` for a zero address. Halts in a static context or when the
+/// current account's raw code is not an existing delegation indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Inst)]
+#[inst(side_effect(crate::inst::SideEffect::Write))]
+pub struct EvmSetSelfDelegate {
+    delegate: ValueId,
 }
 
 // The instructions below follow the draft EIP-7906 (transaction trace), which
