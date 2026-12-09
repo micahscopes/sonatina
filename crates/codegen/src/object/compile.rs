@@ -17,7 +17,7 @@ use super::{
     CompileOptions,
     artifact::ObjectArtifact,
     error::ObjectCompileError,
-    link::{LinkSectionError, link_section},
+    link::{LinkSectionError, SectionEmbed, link_section},
     resolve::{ObjectId, ResolvedProgram, SectionId},
 };
 use crate::{
@@ -400,7 +400,7 @@ fn compile_section(
         }
     }
 
-    let mut embeds: Vec<(EmbedSymbol, Vec<u8>)> = Vec::new();
+    let mut embeds = Vec::new();
     {
         let _span = trace_span!(
             "sonatina.codegen.object.collect_embeds",
@@ -415,7 +415,11 @@ fn compile_section(
                     message: "missing embedded section artifact".to_string(),
                 }]
             })?;
-            embeds.push((embed.as_symbol.clone(), source.bytes.clone()));
+            embeds.push(SectionEmbed {
+                id: embed.source,
+                symbol: &embed.as_symbol,
+                artifact: source,
+            });
         }
     }
 
@@ -536,6 +540,7 @@ mod tests {
             emit_symtab,
             emit_observability,
             emit_lowering: false,
+            emit_geas: false,
             verifier_cfg,
         }
     }

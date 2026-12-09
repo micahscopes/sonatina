@@ -901,6 +901,7 @@ fn lowering_record_omits_stores_back_to_a_shared_word() {
             .with_lowering_record(record);
         let opts = CompileOptions {
             emit_lowering: record,
+            emit_geas: false,
             ..CompileOptions::default()
         };
         compile_all_objects(&module, &backend, &opts).expect("fixture compiles")
@@ -1323,6 +1324,7 @@ object @Contract {
         .with_lowering_record(true);
     let options = CompileOptions {
         emit_lowering: true,
+        emit_geas: false,
         ..CompileOptions::default()
     };
     let artifacts = compile_all_objects(&module, &backend, &options).expect("fixture compiles");
