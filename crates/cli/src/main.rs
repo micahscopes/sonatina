@@ -728,7 +728,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(run_build(&input, false, BuildOptLevel::O2), 0);
+        assert_eq!(run_build(&input, false, BuildOptLevel::O2, false), 0);
         let bytes = fs::read(dir.join("add.o")).unwrap();
         let object = object::File::parse(&*bytes).unwrap();
         assert!(object.symbols().any(|symbol| {
