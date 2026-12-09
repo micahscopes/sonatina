@@ -484,6 +484,127 @@ Module {
                 "# Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions.",
             ],
         },
+        Func {
+            signature: FuncSignature {
+                linkage: Public,
+                inline_hint: Auto,
+                cold: false,
+                name: FunctionName {
+                    name: "delegate",
+                    ..
+                },
+                params: [
+                    FuncParam {
+                        noalias: false,
+                        nocapture: false,
+                        readonly: false,
+                        decl: ValueDeclaration(
+                            ValueName {
+                                string: "v0",
+                                ..
+                            },
+                            Type {
+                                kind: Int(
+                                    I256,
+                                ),
+                                ..
+                            },
+                        ),
+                    },
+                ],
+                ret_types: [
+                    Type {
+                        kind: Int(
+                            I256,
+                        ),
+                        ..
+                    },
+                ],
+            },
+            blocks: [
+                Block {
+                    id: BlockId {
+                        id: Some(
+                            0,
+                        ),
+                        ..
+                    },
+                    stmts: [
+                        Stmt {
+                            kind: Assign(
+                                [
+                                    ValueDeclaration(
+                                        ValueName {
+                                            string: "v1",
+                                            ..
+                                        },
+                                        Type {
+                                            kind: Int(
+                                                I256,
+                                            ),
+                                            ..
+                                        },
+                                    ),
+                                ],
+                                Inst {
+                                    name: InstName {
+                                        name: "evm_set_self_delegate",
+                                        ..
+                                    },
+                                    args: [
+                                        InstArg {
+                                            kind: Value(
+                                                Value {
+                                                    kind: Named(
+                                                        ValueName {
+                                                            string: "v0",
+                                                            ..
+                                                        },
+                                                    ),
+                                                    ..
+                                                },
+                                            ),
+                                            ..
+                                        },
+                                    ],
+                                    ..
+                                },
+                            ),
+                            ..
+                        },
+                        Stmt {
+                            kind: Inst(
+                                Inst {
+                                    name: InstName {
+                                        name: "return",
+                                        ..
+                                    },
+                                    args: [
+                                        InstArg {
+                                            kind: Value(
+                                                Value {
+                                                    kind: Named(
+                                                        ValueName {
+                                                            string: "v1",
+                                                            ..
+                                                        },
+                                                    ),
+                                                    ..
+                                                },
+                                            ),
+                                            ..
+                                        },
+                                    ],
+                                    ..
+                                },
+                            ),
+                            ..
+                        },
+                    ],
+                },
+            ],
+            comments: [],
+        },
     ],
     objects: [],
     comments: [],

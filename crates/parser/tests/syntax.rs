@@ -88,3 +88,13 @@ impl fmt::Debug for PairsWrapper<'_> {
         Ok(())
     }
 }
+
+#[test]
+fn evm_frame_tx_round_trips() {
+    let source = include_str!("../test_files/syntax/module/evm_frame_tx.sntn");
+    let module = parse_module(source).expect("frame transaction module parses");
+    let printed = ModuleWriter::new(&module.module).dump_string();
+    assert!(printed.contains("evm_set_self_delegate "));
+    let reparsed = parse_module(&printed).expect("printed module parses");
+    assert_eq!(printed, ModuleWriter::new(&reparsed.module).dump_string());
+}
