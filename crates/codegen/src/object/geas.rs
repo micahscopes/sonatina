@@ -302,13 +302,18 @@ fn write_hex(out: &mut String, bytes: &[u8]) {
 }
 
 fn write_raw_opcode(out: &mut impl Write, op: OpCode) -> fmt::Result {
-    write!(out, "    #bytes 0x{:02x} ; {op:?}", op as u8)
+    let byte = op as u8;
+    match raw_mnemonic(op) {
+        Some(mnemonic) => write!(out, "    #bytes 0x{byte:02x} ; {mnemonic}"),
+        None => write!(out, "    #bytes 0x{byte:02x} ; {op:?}"),
+    }
 }
 
 // Osaka in geas b2e2b0003c01765e5a9bd68d992dddfc2067d0b0,
 // internal/evm/forkdefs.go and internal/evm/ops.go. INVALID is absent.
 fn is_known(op: OpCode) -> bool {
-    matches!(op as u8,
+    raw_mnemonic(op).is_none()
+        && matches!(op as u8,
         0x00..=0x0b
         | 0x10..=0x1e
         | 0x20
@@ -332,5 +337,40 @@ fn mnemonic(op: OpCode) -> String {
         OpCode::PREVRANDAO => "random".into(),
         OpCode::SELFDESTRUCT => "sendall".into(),
         _ => format!("{op:?}").to_ascii_lowercase(),
+    }
+}
+
+// The pinned geas Osaka table has no EIP-8141 entries.
+fn raw_mnemonic(op: OpCode) -> Option<&'static str> {
+    Some(match op {
+        OpCode::APPROVE => "APPROVE",
+        OpCode::TXPARAM => "TXPARAM",
+        OpCode::FRAMEDATALOAD => "FRAMEDATALOAD",
+        OpCode::FRAMEDATACOPY => "FRAMEDATACOPY",
+        OpCode::FRAMEPARAM => "FRAMEPARAM",
+        OpCode::HASCLAIM => "HASCLAIM",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geas_frame_transaction_opcodes_are_raw_bytes() {
+        for (op, expected) in [
+            (OpCode::APPROVE, "    #bytes 0xaa ; APPROVE"),
+            (OpCode::TXPARAM, "    #bytes 0xb0 ; TXPARAM"),
+            (OpCode::FRAMEDATALOAD, "    #bytes 0xb1 ; FRAMEDATALOAD"),
+            (OpCode::FRAMEDATACOPY, "    #bytes 0xb2 ; FRAMEDATACOPY"),
+            (OpCode::FRAMEPARAM, "    #bytes 0xb3 ; FRAMEPARAM"),
+            (OpCode::HASCLAIM, "    #bytes 0xb4 ; HASCLAIM"),
+        ] {
+            assert!(!is_known(op));
+            let mut line = String::new();
+            write_raw_opcode(&mut line, op).unwrap();
+            assert_eq!(line, expected);
+        }
     }
 }
