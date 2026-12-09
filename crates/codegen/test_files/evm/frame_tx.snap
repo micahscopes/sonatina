@@ -6,12 +6,12 @@ input_file: test_files/evm/frame_tx.sntn
 evm.config: stack_reach=16 vcode=false bytecode_hex=true stackify_trace=false evm_trace=false emit_observability=false opt=2
 
 object: Contract
-  section runtime: 44 bytes
-  total: 44 bytes
+  section runtime: 45 bytes
+  total: 45 bytes
 
 functions:
   mem: global_dyn_base=0x40 arena_base=0x40 scratch_peak_words=0 stable_chain_peak_words=0
-  runtime: ir_blocks=3 ir_insts=11 vcode_ops=31 fixups=1 imm_bytes=11
+  runtime: ir_blocks=3 ir_insts=12 vcode_ops=32 fixups=1 imm_bytes=11
     mem: scratch_words=0 stable_words=0 stable_mode=None entry_abs_words=0 abs_words_end=0
 
 evm:
@@ -25,4 +25,4 @@ evm:
 --------------- BYTECODE ---------------
 
 // section runtime
-0x6008b05f35610100b41560285760046001b3600160205f5fb260016020b101602052600360405faa5b5f5ffd
+0x6008b05f35610100b41560295760046001b3600160205f5fb260016020b1a701602052600360405faa5b5f5ffd

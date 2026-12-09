@@ -5485,6 +5485,7 @@ block2:
 #[test]
 fn frame_transaction_opcode_bytes_follow_the_drafts() {
     for (op, byte) in [
+        (OpCode::SETCODEFROM, 0xA7),
         (OpCode::APPROVE, 0xAA),
         (OpCode::TXPARAM, 0xB0),
         (OpCode::FRAMEDATALOAD, 0xB1),
@@ -5551,6 +5552,11 @@ fn frame_transaction_instructions_push_operands_top_of_stack_last() {
             "has_claim",
             "v0.i256 = evm_has_claim 17.i256 34.i256 51.i256;\n evm_sstore 1.i256 v0;\n evm_stop;",
             &[PUSH1, 51, PUSH1, 34, PUSH1, 17, OpCode::HASCLAIM as u8][..],
+        ),
+        (
+            "set_code_from",
+            "v0.i256 = evm_set_code_from 119.i256;\n evm_sstore 1.i256 v0;\n evm_stop;",
+            &[PUSH1, 119, OpCode::SETCODEFROM as u8][..],
         ),
     ] {
         let bytes = bogota_entry_bytes(body);

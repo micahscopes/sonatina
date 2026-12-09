@@ -145,7 +145,10 @@ pub enum OpCode {
     LOG2 = 0xA2,
     LOG3 = 0xA3,
     LOG4 = 0xA4,
-    // A5-A9 unused
+    // A5-A6 unused
+    /// EIP-8298 (draft as of 2026-12-05).
+    SETCODEFROM = 0xA7,
+    // A8-A9 unused
     /// EIP-8141 (draft as of 2026-12-05).
     APPROVE = 0xAA,
     // AB-AF unused

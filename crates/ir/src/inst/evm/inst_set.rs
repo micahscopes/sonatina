@@ -180,6 +180,7 @@ pub struct EvmInstSet(
     evm::EvmFrameDataCopy,
     evm::EvmFrameParam,
     evm::EvmHasClaim,
+    evm::EvmSetCodeFrom,
     evm::EvmTxTrace,
     evm::EvmEventDataCopy,
 );

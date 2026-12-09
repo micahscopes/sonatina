@@ -4,7 +4,7 @@ input_file: test_files/syntax/module/evm_frame_tx.sntn
 ---
 module "target = "evm-ethereum-bogota"
 
-# Frame transaction (EIP-8141) instructions.
+# Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions.
 func public %frame_tx(v0.i256, v1.i256) {
     block0:
         v2.i256 = evm_tx_param 8.i256;
@@ -12,11 +12,12 @@ func public %frame_tx(v0.i256, v1.i256) {
         evm_frame_data_copy 0.i256 v0 32.i256 v1;
         v4.i256 = evm_frame_param v1 4.i256;
         v5.i256 = evm_has_claim v2 v3 v4;
-        evm_approve 0.i256 v5 3.i256;
+        v6.i256 = evm_set_code_from v5;
+        evm_approve 0.i256 v6 3.i256;
 }
 "
   target_triple "evm-ethereum-bogota"
-  COMMENT "# Frame transaction (EIP-8141) instructions."
+  COMMENT "# Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions."
   function "func public %frame_tx(v0.i256, v1.i256) {
       block0:
           v2.i256 = evm_tx_param 8.i256;
@@ -24,7 +25,8 @@ func public %frame_tx(v0.i256, v1.i256) {
           evm_frame_data_copy 0.i256 v0 32.i256 v1;
           v4.i256 = evm_frame_param v1 4.i256;
           v5.i256 = evm_has_claim v2 v3 v4;
-          evm_approve 0.i256 v5 3.i256;
+          v6.i256 = evm_set_code_from v5;
+          evm_approve 0.i256 v6 3.i256;
   }"
     function_signature "func public %frame_tx(v0.i256, v1.i256) "
       linkage "public"
@@ -47,7 +49,8 @@ func public %frame_tx(v0.i256, v1.i256) {
             evm_frame_data_copy 0.i256 v0 32.i256 v1;
             v4.i256 = evm_frame_param v1 4.i256;
             v5.i256 = evm_has_claim v2 v3 v4;
-            evm_approve 0.i256 v5 3.i256;"
+            v6.i256 = evm_set_code_from v5;
+            evm_approve 0.i256 v6 3.i256;"
       block_ident "block0"
         block_number "0"
       stmt "v2.i256 = evm_tx_param 8.i256;"
@@ -135,9 +138,21 @@ func public %frame_tx(v0.i256, v1.i256) {
             inst_arg "v4"
               value "v4"
                 value_name "v4"
-      stmt "evm_approve 0.i256 v5 3.i256;"
-        inst_stmt "evm_approve 0.i256 v5 3.i256"
-          inst "evm_approve 0.i256 v5 3.i256"
+      stmt "v6.i256 = evm_set_code_from v5;"
+        assign_stmt "v6.i256 = evm_set_code_from v5"
+          value_declaration "v6.i256"
+            value_name "v6"
+            type_name "i256"
+              primitive_type "i256"
+          inst "evm_set_code_from v5"
+            inst_name "evm_set_code_from"
+              inst_identifier "evm_set_code_from"
+            inst_arg "v5"
+              value "v5"
+                value_name "v5"
+      stmt "evm_approve 0.i256 v6 3.i256;"
+        inst_stmt "evm_approve 0.i256 v6 3.i256"
+          inst "evm_approve 0.i256 v6 3.i256"
             inst_name "evm_approve"
               inst_identifier "evm_approve"
             inst_arg "0.i256"
@@ -145,9 +160,9 @@ func public %frame_tx(v0.i256, v1.i256) {
                 imm_number "0.i256"
                   decimal "0"
                   primitive_type "i256"
-            inst_arg "v5"
-              value "v5"
-                value_name "v5"
+            inst_arg "v6"
+              value "v6"
+                value_name "v6"
             inst_arg "3.i256"
               value "3.i256"
                 imm_number "3.i256"

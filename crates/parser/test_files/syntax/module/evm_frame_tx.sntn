@@ -1,6 +1,6 @@
 target = "evm-ethereum-bogota"
 
-# Frame transaction (EIP-8141) instructions.
+# Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions.
 func public %frame_tx(v0.i256, v1.i256) {
     block0:
         v2.i256 = evm_tx_param 8.i256;
@@ -8,5 +8,6 @@ func public %frame_tx(v0.i256, v1.i256) {
         evm_frame_data_copy 0.i256 v0 32.i256 v1;
         v4.i256 = evm_frame_param v1 4.i256;
         v5.i256 = evm_has_claim v2 v3 v4;
-        evm_approve 0.i256 v5 3.i256;
+        v6.i256 = evm_set_code_from v5;
+        evm_approve 0.i256 v6 3.i256;
 }
