@@ -564,10 +564,11 @@ pub struct EvmMalloc {
     size: ValueId,
 }
 
-// The instructions below follow the draft specification EIP-8141 (frame
-// transactions) as of 2026-12-05. Their opcode byte values may change with the
-// draft. Each instruction halts when executed outside a frame transaction. All
-// of them require the `bogota` target (see `crate::isa::evm::min_evm_version`).
+// The instructions below follow the draft specifications EIP-8141 (frame
+// transactions) and EIP-8298 (SETCODEFROM) as of 2026-12-05. Their opcode
+// byte values may change with the drafts. Each instruction other than
+// `EvmSetCodeFrom` halts when executed outside a frame transaction. All of them
+// require the `bogota` target (see `crate::isa::evm::min_evm_version`).
 
 /// `APPROVE` (EIP-8141): end the current call successfully, returning memory
 /// `[addr, addr + len)` as return data exactly like `evm_return`, and update the
@@ -641,6 +642,19 @@ pub struct EvmHasClaim {
     verifier: ValueId,
     key: ValueId,
     msg: ValueId,
+}
+
+/// `SETCODEFROM` (EIP-8298): record the code of account `source` as the current
+/// account's pending code, and yield `1` on success or `0` if `source` is not a
+/// valid source account (no state change in that case). The code hash is written
+/// at the end of the transaction. Unlike the instructions above it is not tied
+/// to frame transactions. It halts in a static context and outside the
+/// account's own code. Opcode byte follows the draft as of 2026-12-05 and may
+/// change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Inst)]
+#[inst(side_effect(crate::inst::SideEffect::Write))]
+pub struct EvmSetCodeFrom {
+    source: ValueId,
 }
 
 // The instructions below follow the draft EIP-7906 (transaction trace), which

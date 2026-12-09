@@ -377,6 +377,48 @@ Module {
                             ..
                         },
                         Stmt {
+                            kind: Assign(
+                                [
+                                    ValueDeclaration(
+                                        ValueName {
+                                            string: "v6",
+                                            ..
+                                        },
+                                        Type {
+                                            kind: Int(
+                                                I256,
+                                            ),
+                                            ..
+                                        },
+                                    ),
+                                ],
+                                Inst {
+                                    name: InstName {
+                                        name: "evm_set_code_from",
+                                        ..
+                                    },
+                                    args: [
+                                        InstArg {
+                                            kind: Value(
+                                                Value {
+                                                    kind: Named(
+                                                        ValueName {
+                                                            string: "v5",
+                                                            ..
+                                                        },
+                                                    ),
+                                                    ..
+                                                },
+                                            ),
+                                            ..
+                                        },
+                                    ],
+                                    ..
+                                },
+                            ),
+                            ..
+                        },
+                        Stmt {
                             kind: Inst(
                                 Inst {
                                     name: InstName {
@@ -405,7 +447,7 @@ Module {
                                                 Value {
                                                     kind: Named(
                                                         ValueName {
-                                                            string: "v5",
+                                                            string: "v6",
                                                             ..
                                                         },
                                                     ),
@@ -440,7 +482,7 @@ Module {
                 },
             ],
             comments: [
-                "# Frame transaction (EIP-8141) instructions.",
+                "# Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions.",
             ],
         },
     ],

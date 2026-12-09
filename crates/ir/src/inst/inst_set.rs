@@ -193,6 +193,7 @@ define_inst_set_base! {
         evm::EvmFrameDataCopy,
         evm::EvmFrameParam,
         evm::EvmHasClaim,
+        evm::EvmSetCodeFrom,
         evm::EvmTxTrace,
         evm::EvmEventDataCopy,
 

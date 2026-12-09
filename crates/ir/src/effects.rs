@@ -18,8 +18,8 @@ use crate::{
             EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc, EvmMcopy, EvmMload, EvmMloadBytes,
             EvmMsize, EvmMstore, EvmMstore8, EvmNumber, EvmOrigin, EvmPrevRandao, EvmReturn,
             EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize, EvmRevert, EvmSelfBalance,
-            EvmSelfDestruct, EvmSload, EvmSstore, EvmStaticCall, EvmStop, EvmTimestamp, EvmTload,
-            EvmTstore, EvmTxParam, EvmTxTrace,
+            EvmSelfDestruct, EvmSetCodeFrom, EvmSload, EvmSstore, EvmStaticCall, EvmStop,
+            EvmTimestamp, EvmTload, EvmTstore, EvmTxParam, EvmTxTrace,
         },
     },
     isa::evm::space::{CALLDATA, CODE, MEMORY, RETURNDATA, STORAGE, TRANSIENT},
@@ -769,6 +769,11 @@ record_effects! {
     // transaction, so no instruction of the same frame changes what it reads. It
     // touches no address space.
     EvmTxTrace => |_, _, _, sink| sink.add_other(OtherEffects::OBSERVE);
+    // Records the code of another account as the current account's pending code
+    // (EIP-8298). It reads the source account and mutates account state, neither
+    // of which is an address space, and it touches no memory, storage or
+    // transient storage.
+    EvmSetCodeFrom => |_, _, _, sink| sink.add_other(OtherEffects::OBSERVE | OtherEffects::MUTATE);
 }
 
 fn record_external_call_effects(

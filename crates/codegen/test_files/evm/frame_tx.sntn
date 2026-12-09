@@ -1,6 +1,6 @@
 #! evm.config: { bytecode_hex: true, opt: 2 }
-#! Frame transaction (EIP-8141) instructions, as of the
-#! draft specification of 2026-12-05. revm 18 has none of these opcodes, so
+#! Frame transaction (EIP-8141) and SETCODEFROM (EIP-8298) instructions, as of the
+#! draft specifications of 2026-12-05. revm 18 has none of these opcodes, so
 #! this fixture compiles and snapshots the bytecode and runs no evm.case.
 
 target = "evm-ethereum-bogota"
@@ -19,8 +19,9 @@ func public %runtime() {
         v4.i256 = evm_frame_param 1.i256 4.i256;
         evm_frame_data_copy 0.i256 0.i256 32.i256 1.i256;
         v5.i256 = evm_frame_data_load 32.i256 1.i256;
-        v6.i256 = add v4 v5;
-        evm_mstore 32.i256 v6;
+        v6.i256 = evm_set_code_from v5;
+        v7.i256 = add v4 v6;
+        evm_mstore 32.i256 v7;
         evm_approve 0.i256 64.i256 3.i256;
 
     block2:
