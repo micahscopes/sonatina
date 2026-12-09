@@ -12,20 +12,10 @@ use sonatina_codegen::{
 use sonatina_ir::{U256, isa::evm::Evm};
 
 use super::{
-    EvmHarness, ExecutionResult, Output, evm_geas, execution_gas_used, initial_tx_gas_for_call,
-    parse_sona,
+    EvmHarness, ExecutionResult, Output, execution_gas_used, initial_tx_gas_for_call, parse_sona,
 };
 
 fn compile_switch(source: &str, strategy: SwitchLoweringStrategy, level: OptLevel) -> Vec<u8> {
-    compile_switch_fixture(source, strategy, level, None)
-}
-
-fn compile_switch_fixture(
-    source: &str,
-    strategy: SwitchLoweringStrategy,
-    level: OptLevel,
-    fixture: Option<&str>,
-) -> Vec<u8> {
     let mut compiler = EvmCompile::new(parse_sona(source).module).with_opt_level(level);
     let module = compiler.optimize();
     // Configure the override using the complete public optimization profile, and
@@ -57,14 +47,8 @@ fn compile_switch_fixture(
         .with_stackify_search_profile(search)
         .with_immediate_materialization_mode(mode)
         .with_switch_lowering_strategy(strategy);
-    let options = CompileOptions {
-        emit_geas: fixture.is_some() && evm_geas::binary().is_some(),
-        ..CompileOptions::default()
-    };
-    let artifacts = compile_all_objects(module, &backend, &options).expect("switch should compile");
-    if let Some(fixture) = fixture {
-        evm_geas::check_artifacts(&format!("{fixture} {strategy:?} {level:?}"), &artifacts);
-    }
+    let artifacts = compile_all_objects(module, &backend, &CompileOptions::default())
+        .expect("switch should compile");
     if strategy == SwitchLoweringStrategy::Auto {
         let public = compiler.compile().expect("public compiler should succeed");
         assert_eq!(artifacts.len(), public.len());
@@ -280,16 +264,16 @@ fn switch_lowering_keeps_linear_when_pivot_materialization_is_expensive() {
 #[test]
 fn switch_lowering_fe_dispatch_64() {
     let source = include_str!("../fixtures/fe_dispatch_64.sntn");
-    let compile_fixture = |strategy, level| {
-        compile_switch_fixture(source, strategy, level, Some("fe_dispatch_64.sntn"))
-    };
     let mut measurements = String::from("strategy bytes min_gas mean_gas max_gas unknown_gas\n");
     for strategy in [SwitchLoweringStrategy::Linear, SwitchLoweringStrategy::Tree] {
-        let bytes = compile_fixture(strategy, OptLevel::O2);
-        assert_eq!(bytes, compile_fixture(strategy, OptLevel::O1));
+        let bytes = compile_switch(source, strategy, OptLevel::O2);
+        assert_eq!(bytes, compile_switch(source, strategy, OptLevel::O1));
         if strategy == SwitchLoweringStrategy::Tree {
             for level in [OptLevel::O1, OptLevel::O2] {
-                assert_eq!(bytes, compile_fixture(SwitchLoweringStrategy::Auto, level));
+                assert_eq!(
+                    bytes,
+                    compile_switch(source, SwitchLoweringStrategy::Auto, level)
+                );
             }
         }
         let mut harness = EvmHarness::from_runtime(&bytes);

@@ -1,6 +1,8 @@
 mod alias_execution;
 mod evm_directives;
 mod evm_geas;
+#[path = "evm_geas/layout.rs"]
+mod evm_geas_layout;
 mod evm_switch;
 mod zero_values;
 
@@ -709,14 +711,9 @@ fn private_scalar_loop_hash_preserves_data_at_all_optimization_levels() {
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::Os] {
         let module = parse_sona(source).module;
         verify_module_or_panic(&module, &config);
-        let backend = EvmCompiler::default().with_geas(evm_geas::binary().is_some());
-        let mut compiler = Compile::new(module, backend).with_opt_level(level);
+        let mut compiler = Compile::new(module, EvmCompiler::default()).with_opt_level(level);
         verify_module_or_panic(compiler.optimize(), &config);
         let artifacts = compiler.compile().expect("scalar loop should compile");
-        evm_geas::check_artifacts(
-            &format!("private_scalar_loop_hash.sntn {level:?}"),
-            &artifacts,
-        );
         let runtime = artifacts[0]
             .sections
             .iter()
@@ -869,14 +866,9 @@ fn loaded_argument_return_preserves_local_lifetime() {
             eprintln!("loaded return: {case}, {level:?}");
             let module = parse_sona(source).module;
             verify_module_or_panic(&module, &config);
-            let backend = EvmCompiler::default().with_geas(evm_geas::binary().is_some());
-            let mut compiler = Compile::new(module, backend).with_opt_level(level);
+            let mut compiler = Compile::new(module, EvmCompiler::default()).with_opt_level(level);
             verify_module_or_panic(compiler.optimize(), &config);
             let artifacts = compiler.compile().expect("loaded return program compiles");
-            evm_geas::check_artifacts(
-                &format!("loaded_argument_return ({case}) {level:?}"),
-                &artifacts,
-            );
             let runtime = artifacts[0]
                 .sections
                 .iter()
