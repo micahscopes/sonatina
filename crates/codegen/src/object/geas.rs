@@ -354,7 +354,7 @@ fn mnemonic(op: OpCode) -> String {
     }
 }
 
-// The pinned geas Osaka table has no EIP-8141 entries.
+// The pinned geas Osaka table has no entries for these draft opcodes.
 fn raw_mnemonic(op: OpCode) -> Option<&'static str> {
     Some(match op {
         OpCode::APPROVE => "APPROVE",
@@ -363,6 +363,7 @@ fn raw_mnemonic(op: OpCode) -> Option<&'static str> {
         OpCode::FRAMEDATACOPY => "FRAMEDATACOPY",
         OpCode::FRAMEPARAM => "FRAMEPARAM",
         OpCode::HASCLAIM => "HASCLAIM",
+        OpCode::SETSELFDELEGATE => "SETSELFDELEGATE",
         _ => return None,
     })
 }

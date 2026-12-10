@@ -355,7 +355,8 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmCallCode(_)
         | EvmInstKind::EvmDelegateCall(_)
         | EvmInstKind::EvmStaticCall(_)
-        | EvmInstKind::EvmHasClaim(_) => false,
+        | EvmInstKind::EvmHasClaim(_)
+        | EvmInstKind::EvmSetSelfDelegate(_) => false,
         // A value passed on from elsewhere, which its producer made a value of its type: a phi
         // input, a selected value, a returned value, the argument of `black_box`, or a member an
         // insert or a typed store put there.

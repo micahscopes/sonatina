@@ -2590,6 +2590,7 @@ impl_evm_general_result_rule!(
     evm::EvmFrameDataLoad,
     evm::EvmFrameParam,
     evm::EvmHasClaim,
+    evm::EvmSetSelfDelegate,
 );
 
 impl FunctionVerifier<'_> {

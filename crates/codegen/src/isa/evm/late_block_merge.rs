@@ -266,7 +266,7 @@ fn opcode_stack_summary(op: OpCode) -> StackSummary {
             min_before: 1,
             delta: -1,
         },
-        OpCode::TXPARAM => StackSummary {
+        OpCode::SETSELFDELEGATE | OpCode::TXPARAM => StackSummary {
             min_before: 1,
             delta: 0,
         },
