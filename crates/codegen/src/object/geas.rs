@@ -1,4 +1,5 @@
 use std::{
+    cell::LazyCell,
     collections::BTreeSet,
     fmt::{self, Write},
     ops::Range,
@@ -6,7 +7,7 @@ use std::{
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sonatina_ir::Module;
+use sonatina_ir::{Module, inst::evm::EvmSetCodeFrom};
 
 use super::{
     SectionId, SymbolDef, SymbolId,
@@ -76,7 +77,7 @@ impl GeasSource {
                 let body = &source.0.body;
                 if let Some((line, opcode)) = &source.0.macro_terminator {
                     out.write_str(&body[..line.start])?;
-                    write_raw_opcode(out, *opcode)?;
+                    write_raw_opcode(out, *opcode, None)?;
                     out.write_str(&body[line.end..])?;
                 } else {
                     out.write_str(body)?;
@@ -99,6 +100,22 @@ pub(super) fn render_section(
     blobs: &[Vec<u8>],
     embeds: &[SectionEmbed<'_>],
 ) -> GeasSource {
+    // The byte and stack effect are shared. The module-level check makes the
+    // instruction kind a section-wide choice even after blocks are outlined.
+    let set_code_from_mnemonic = LazyCell::new(|| {
+        layout
+            .functions()
+            .keys()
+            .any(|&func| {
+                module.func_store.view(func, |function| {
+                    function
+                        .layout
+                        .iter_all_insts()
+                        .any(|inst| function.dfg.downcast::<&EvmSetCodeFrom>(inst).is_some())
+                })
+            })
+            .then_some("SETCODEFROM")
+    });
     let units = layout
         .functions()
         .iter()
@@ -180,7 +197,11 @@ pub(super) fn render_section(
             }
 
             if !is_known(op) || raw_terminators.contains(&pc) {
-                write_raw_opcode(&mut body, op).unwrap();
+                let mnemonic = match op {
+                    OpCode::SETSELFDELEGATE => *set_code_from_mnemonic,
+                    _ => None,
+                };
+                write_raw_opcode(&mut body, op, mnemonic).unwrap();
             } else {
                 let start = body.len();
                 write!(body, "    {}", mnemonic(op)).unwrap();
@@ -315,9 +336,9 @@ fn write_hex(out: &mut String, bytes: &[u8]) {
     }
 }
 
-fn write_raw_opcode(out: &mut impl Write, op: OpCode) -> fmt::Result {
+fn write_raw_opcode(out: &mut impl Write, op: OpCode, mnemonic: Option<&str>) -> fmt::Result {
     let byte = op as u8;
-    match raw_mnemonic(op) {
+    match mnemonic.or_else(|| raw_mnemonic(op)) {
         Some(mnemonic) => write!(out, "    #bytes 0x{byte:02x} ; {mnemonic}"),
         None => write!(out, "    #bytes 0x{byte:02x} ; {op:?}"),
     }
@@ -386,7 +407,7 @@ mod tests {
         ] {
             assert!(!is_known(op));
             let mut line = String::new();
-            write_raw_opcode(&mut line, op).unwrap();
+            write_raw_opcode(&mut line, op, None).unwrap();
             assert_eq!(line, expected);
         }
     }

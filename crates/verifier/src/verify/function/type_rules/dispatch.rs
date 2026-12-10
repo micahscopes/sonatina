@@ -2592,6 +2592,7 @@ impl_evm_general_result_rule!(
     evm::EvmFrameParam,
     evm::EvmHasClaim,
     evm::EvmSetSelfDelegate,
+    evm::EvmSetCodeFrom,
     evm::EvmTxTrace,
 );
 

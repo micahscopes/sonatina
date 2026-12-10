@@ -146,6 +146,8 @@ pub enum OpCode {
     LOG3 = 0xA3,
     LOG4 = 0xA4,
     // A5-A6 unused
+    // SETCODEFROM shares this byte and its stack effect. The IR keeps them
+    // distinct, and the backend rejects using both in one module.
     SETSELFDELEGATE = 0xA7,
     // A8-A9 unused
     // Frame transaction opcodes from EIP-8141 (rev d44d2fd4, 2026-12-07).
