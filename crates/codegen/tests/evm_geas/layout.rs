@@ -184,3 +184,23 @@ fn geas_set_self_delegate_keeps_unused_result_and_round_trips() {
         )],
     );
 }
+
+#[test]
+fn geas_tx_trace_keeps_unused_read_and_empty_copy_and_round_trips() {
+    check_extension_fixture(
+        "tx_trace.sntn",
+        include_str!("tx_trace.sntn"),
+        &[
+            (
+                "evm_tx_trace",
+                &[0x60, 0x01, 0x60, 0x11, 0xb6],
+                "#bytes 0xb6 ; TXTRACE",
+            ),
+            (
+                "evm_event_data_copy",
+                &[0xb7],
+                "#bytes 0xb7 ; EVENTDATACOPY",
+            ),
+        ],
+    );
+}

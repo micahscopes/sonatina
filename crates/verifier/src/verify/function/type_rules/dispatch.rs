@@ -2424,6 +2424,7 @@ impl_evm_no_result_rule!(
     evm::EvmSelfDestruct,
     evm::EvmApprove,
     evm::EvmFrameDataCopy,
+    evm::EvmEventDataCopy,
 );
 
 /// `sel` is an `i32`, or the `i256` EVM legalization widens it to, and `word`
@@ -2591,6 +2592,7 @@ impl_evm_general_result_rule!(
     evm::EvmFrameParam,
     evm::EvmHasClaim,
     evm::EvmSetSelfDelegate,
+    evm::EvmTxTrace,
 );
 
 impl FunctionVerifier<'_> {

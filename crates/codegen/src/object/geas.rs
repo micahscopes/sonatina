@@ -364,6 +364,8 @@ fn raw_mnemonic(op: OpCode) -> Option<&'static str> {
         OpCode::FRAMEPARAM => "FRAMEPARAM",
         OpCode::HASCLAIM => "HASCLAIM",
         OpCode::SETSELFDELEGATE => "SETSELFDELEGATE",
+        OpCode::TXTRACE => "TXTRACE",
+        OpCode::EVENTDATACOPY => "EVENTDATACOPY",
         _ => return None,
     })
 }
