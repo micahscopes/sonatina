@@ -47,7 +47,7 @@ const INSTRUCTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-fn source(fork: EvmVersion, body: &str) -> String {
+fn source(fork: impl std::fmt::Display, body: &str) -> String {
     format!(
         r#"
 target = "evm-ethereum-{fork}"
@@ -304,6 +304,36 @@ fn evm_backend_requires_matching_targets() {
                 .as_deref(),
             Some(expected.as_str()),
         );
+    }
+}
+
+#[test]
+fn variable_claims_gate_and_preserve_memory_reads() {
+    let body = "evm_mstore8 0.i256 32.i256;
+    v0.i256 = evm_has_claim_mem 1.i256 0.i256 66.i256;
+    evm_stop;";
+    let legacy = body.replace("evm_has_claim_mem", "evm_has_claim");
+    for opt_level in [OptLevel::O0, OptLevel::O2] {
+        for (fork, body, expected) in [
+            ("bogota", body, "bogota+12930"),
+            ("bogota+12930", legacy.as_str(), "word-based HASCLAIM"),
+        ] {
+            let errors = EvmCompile::new(parse(&source(fork, body)))
+                .with_opt_level(opt_level)
+                .compile()
+                .expect_err("claim instruction has the wrong revision");
+            let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+                panic!("unexpected errors {errors:?}");
+            };
+            assert!(message.contains(expected), "{message}");
+        }
+        let artifacts = EvmCompile::new(parse(&source("bogota+12930", body)))
+            .with_opt_level(opt_level)
+            .compile()
+            .expect("target supports variable claims");
+        let (_, runtime) = artifacts[0].sections.first().expect("runtime section");
+        assert!(runtime.bytes.contains(&0xb4), "missing HASCLAIM");
+        assert!(runtime.bytes.contains(&0x53), "missing MSTORE8");
     }
 }
 

@@ -8,7 +8,7 @@ use crate::{
     InstSetBase, Type,
     inst::evm::{
         EvmApprove, EvmEventDataCopy, EvmFrameDataCopy, EvmFrameDataLoad, EvmFrameParam,
-        EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, EvmTxTrace,
+        EvmHasClaim, EvmHasClaimMem, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, EvmTxTrace,
         inst_set::EvmInstSet, machine_inst_set::EvmMachineInstSet,
     },
     types::{CompoundType, TypeStore},
@@ -30,6 +30,7 @@ pub fn min_evm_version(is: &dyn InstSetBase, inst: &dyn Inst) -> EvmVersion {
         || <&EvmFrameDataCopy as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmFrameParam as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmHasClaim as InstDowncast>::downcast(is, inst).is_some()
+        || <&EvmHasClaimMem as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmSetSelfDelegate as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmSetCodeFrom as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmTxTrace as InstDowncast>::downcast(is, inst).is_some()

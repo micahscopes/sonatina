@@ -73,6 +73,7 @@ Sonatina currently performs the following optimizations:
 
 - Accepted targets are `evm-ethereum-osaka` and later forks: `evm-ethereum-amsterdam` (the Osaka instruction set) and `evm-ethereum-bogota`. Older forks are rejected.
 - `evm_tx_param`, `evm_frame_data_load`, `evm_frame_data_copy`, `evm_frame_param`, `evm_has_claim` and `evm_approve` need `evm-ethereum-bogota`. Their opcode bytes follow the frame transaction draft EIP-8141 (rev d44d2fd4, 2026-12-07) and may change. For earlier forks, codegen checks the instructions of functions selected by the object sections before optimization.
+- Select `evm-ethereum-bogota+12930` to use `evm_has_claim_mem verifier addr len`. It emits `0xb4` and checks the resolved claim encoded at that memory range. On this target the word-based `evm_has_claim` is rejected.
 - `evm_set_self_delegate` is available on `evm-ethereum-bogota` and uses the EIP-7851 opcode `0xa7`.
 - `evm_tx_trace` and `evm_event_data_copy` are available on `evm-ethereum-bogota` and use the draft EIP-7906 opcodes `0xb6` and `0xb7`.
 - `evm_set_code_from` is available on `evm-ethereum-bogota`. The draft EIP-8298 opcode `0xa7` is shared with EIP-7851, so a module can use only one of `evm_set_code_from` and `evm_set_self_delegate`.

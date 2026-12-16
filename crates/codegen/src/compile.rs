@@ -5,7 +5,7 @@
 //! existing EVM-specific convenience API.
 
 use sonatina_ir::{InstId, Module, isa::evm::Evm, module::FuncRef};
-use sonatina_triple::{Architecture, OperatingSystem, TargetTriple, Vendor};
+use sonatina_triple::{Architecture, TargetTriple, Vendor};
 
 use crate::{
     backend::{Backend, BackendOptions, SizeRetryAction, SizeRetryContext},
@@ -938,14 +938,12 @@ pub fn runtime_section_overflows(
 }
 
 fn validate_evm_target(target: TargetTriple) -> Result<(), Vec<ObjectCompileError>> {
-    let accepted = matches!(
-        (target.architecture, target.vendor, target.operating_system),
-        (
-            Architecture::Evm,
-            Vendor::Ethereum,
-            OperatingSystem::Evm(version),
-        ) if version >= MIN_EVM_FORK
-    );
+    let accepted = target.architecture == Architecture::Evm
+        && target.vendor == Vendor::Ethereum
+        && target
+            .operating_system
+            .evm_version()
+            .is_some_and(|version| version >= MIN_EVM_FORK);
     if !accepted {
         return Err(vec![ObjectCompileError::UnsupportedTarget {
             target,

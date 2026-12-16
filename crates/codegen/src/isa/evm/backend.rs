@@ -5,7 +5,7 @@ use sonatina_ir::{
     isa::{Isa, evm::Evm},
     module::ModuleCtx,
 };
-use sonatina_triple::{OperatingSystem, TargetTriple};
+use sonatina_triple::TargetTriple;
 use tracing::debug_span;
 
 use crate::{
@@ -97,10 +97,10 @@ impl EvmBackend {
     pub fn new(isa: Evm) -> Self {
         let triple = isa.triple();
         assert!(
-            matches!(
-                triple.operating_system,
-                OperatingSystem::Evm(version) if version >= MIN_EVM_FORK
-            ),
+            triple
+                .operating_system
+                .evm_version()
+                .is_some_and(|version| version >= MIN_EVM_FORK),
             "EvmBackend requires evm-ethereum-{MIN_EVM_FORK} or later (got {triple})"
         );
         Self {

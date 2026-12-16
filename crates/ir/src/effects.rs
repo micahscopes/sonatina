@@ -14,13 +14,13 @@ use crate::{
             EvmCalldataSize, EvmCaller, EvmChainId, EvmCodeCopy, EvmCodeLoad, EvmCodeSize,
             EvmCoinBase, EvmCreate, EvmCreate2, EvmDelegateCall, EvmEventDataCopy, EvmExtCodeCopy,
             EvmExtCodeHash, EvmExtCodeSize, EvmFrameDataCopy, EvmFrameDataLoad, EvmFrameParam,
-            EvmGas, EvmGasLimit, EvmGasPrice, EvmHasClaim, EvmInvalid, EvmKeccak256, EvmLog0,
-            EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc, EvmMcopy, EvmMload, EvmMloadBytes,
-            EvmMsize, EvmMstore, EvmMstore8, EvmNumber, EvmOrigin, EvmPrevRandao, EvmReturn,
-            EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize, EvmRevert, EvmRevertWord,
-            EvmSelfBalance, EvmSelfDestruct, EvmSetCodeFrom, EvmSetSelfDelegate, EvmSload,
-            EvmSstore, EvmStaticCall, EvmStop, EvmTimestamp, EvmTload, EvmTstore, EvmTxParam,
-            EvmTxTrace,
+            EvmGas, EvmGasLimit, EvmGasPrice, EvmHasClaim, EvmHasClaimMem, EvmInvalid,
+            EvmKeccak256, EvmLog0, EvmLog1, EvmLog2, EvmLog3, EvmLog4, EvmMalloc, EvmMcopy,
+            EvmMload, EvmMloadBytes, EvmMsize, EvmMstore, EvmMstore8, EvmNumber, EvmOrigin,
+            EvmPrevRandao, EvmReturn, EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize,
+            EvmRevert, EvmRevertWord, EvmSelfBalance, EvmSelfDestruct, EvmSetCodeFrom,
+            EvmSetSelfDelegate, EvmSload, EvmSstore, EvmStaticCall, EvmStop, EvmTimestamp,
+            EvmTload, EvmTstore, EvmTxParam, EvmTxTrace,
         },
     },
     isa::evm::space::{CALLDATA, CODE, MEMORY, RETURNDATA, STORAGE, TRANSIENT},
@@ -761,6 +761,15 @@ record_effects! {
     // Frame and trace context reads can halt in an invalid context or
     // with invalid selectors or frame indices.
     EvmFrameDataLoad, EvmHasClaim, EvmTxTrace => |_, _, _, sink| {
+        sink.add_other(OtherEffects::OBSERVE | OtherEffects::CONTROL);
+    };
+    EvmHasClaimMem => |claim, dfg, _, sink| {
+        let valid_len = dfg.value_imm(*claim.len()).is_none_or(|len| {
+            (I256::from(66)..=I256::from(130)).contains(&len.as_i256())
+        });
+        if valid_len {
+            sink.read_range(MEMORY, *claim.addr(), *claim.len());
+        }
         sink.add_other(OtherEffects::OBSERVE | OtherEffects::CONTROL);
     };
     EvmTxParam, EvmFrameParam => |param, dfg, _, sink| {

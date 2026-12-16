@@ -88,6 +88,7 @@ super::impl_inst_build! {EvmFrameDataLoad, (offset: ValueId, frame_idx: ValueId)
 super::impl_inst_build! {EvmFrameDataCopy, (dst_addr: ValueId, data_offset: ValueId, len: ValueId, frame_idx: ValueId)}
 super::impl_inst_build! {EvmFrameParam, (frame_idx: ValueId, param: ValueId)}
 super::impl_inst_build! {EvmHasClaim, (verifier: ValueId, key: ValueId, msg: ValueId)}
+super::impl_inst_build! {EvmHasClaimMem, (verifier: ValueId, addr: ValueId, len: ValueId)}
 super::impl_inst_build! {EvmSetSelfDelegate, (delegate: ValueId)}
 super::impl_inst_build! {EvmSetCodeFrom, (source: ValueId)}
 super::impl_inst_build! {EvmTxTrace, (param: ValueId, index: ValueId)}

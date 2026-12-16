@@ -649,6 +649,19 @@ pub struct EvmHasClaim {
     msg: ValueId,
 }
 
+/// `HASCLAIM` (EIPs PR #12930): yield `1` if `verifier` attests to the
+/// resolved claim encoded in memory at `addr` with byte length `len`.
+/// The slice contains both length bytes and excludes the proof. Lengths
+/// outside 66..=130 return zero without reading or expanding memory.
+/// Halts outside a frame transaction or in a proof frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Inst)]
+#[inst(side_effect(crate::inst::SideEffect::Read))]
+pub struct EvmHasClaimMem {
+    verifier: ValueId,
+    addr: ValueId,
+    len: ValueId,
+}
+
 /// `SETSELFDELEGATE` (EIP-7851) schedules an ECDSA-disabled delegation to the
 /// low 160 bits of `delegate` for the current account and exits the current
 /// call frame cleanly with empty return data. Halts exceptionally in a static

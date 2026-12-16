@@ -17,7 +17,7 @@ ident_start_char = { ASCII_ALPHA | "_" }
 ident_body_char  = { ASCII_ALPHANUMERIC | "_" }
 
 target_specifier = _{ "target" ~ "=" ~ "\"" ~ target_triple ~ "\"" }
-target_triple    = @{ triple_component ~ ("-" ~ triple_component){2,3} }
+target_triple    = @{ triple_component ~ ("-" ~ triple_component){2,3} ~ (("+" | "-") ~ ASCII_DIGIT+)* }
 triple_component = _{ (ASCII_ALPHANUMERIC | "_")+ }
 
 evm_fixed_memory_limit = { "evm_fixed_memory_limit" ~ "=" ~ fixed_memory_limit_value }

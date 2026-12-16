@@ -3,7 +3,9 @@ use sonatina_ir::{
     Function, InstSetExt, Module, Type,
     inst::{
         control_flow,
-        evm::{EvmSetCodeFrom, EvmSetSelfDelegate, inst_set::EvmInstKind},
+        evm::{
+            EvmHasClaim, EvmHasClaimMem, EvmSetCodeFrom, EvmSetSelfDelegate, inst_set::EvmInstKind,
+        },
     },
     isa::{
         Isa,
@@ -12,7 +14,7 @@ use sonatina_ir::{
     module::{FuncRef, ModuleCtx},
     types::{CompoundType, CompoundTypeRef},
 };
-use sonatina_triple::{OperatingSystem, TargetTriple};
+use sonatina_triple::TargetTriple;
 
 /// Neither object selection nor optimization can disambiguate a module
 /// that uses both draft meanings of the same opcode.
@@ -43,7 +45,7 @@ pub(crate) fn instruction_fork_errors(
     funcs: &FxHashSet<FuncRef>,
     target: TargetTriple,
 ) -> Vec<String> {
-    let OperatingSystem::Evm(fork) = target.operating_system else {
+    let Some(fork) = target.operating_system.evm_version() else {
         return Vec::new();
     };
     let mut errors = Vec::new();
@@ -57,12 +59,25 @@ pub(crate) fn instruction_fork_errors(
             for inst in function.layout.iter_all_insts() {
                 let data = function.dfg.inst(inst);
                 let required = min_evm_version(function.inst_set(), data);
-                if required > fork && seen.insert(data.as_text()) {
+                let requirement = if required > fork {
+                    format!("requires evm-ethereum-{required} or later")
+                } else if function.dfg.downcast::<&EvmHasClaimMem>(inst).is_some()
+                    && !target.operating_system.has_variable_claims()
+                {
+                    "requires evm-ethereum-bogota+12930".to_string()
+                } else if function.dfg.downcast::<&EvmHasClaim>(inst).is_some()
+                    && target.operating_system.has_variable_claims()
+                {
+                    "requires word-based HASCLAIM; use evm_has_claim_mem with variable claims"
+                        .to_string()
+                } else {
+                    continue;
+                };
+                let instruction = data.as_text();
+                if seen.insert(instruction) {
                     let name = module.ctx.func_sig(func, |sig| sig.name().to_string());
                     errors.push(format!(
-                        "`{}` in function %{name} requires evm-ethereum-{required} or later, \
-                         but the target is evm-ethereum-{fork}",
-                        data.as_text(),
+                        "`{instruction}` in function %{name} {requirement}, but the target is {target}"
                     ));
                 }
             }

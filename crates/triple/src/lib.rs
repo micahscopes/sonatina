@@ -130,11 +130,24 @@ impl Display for Vendor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatingSystem {
     Evm(EvmVersion),
+    BogotaVariableClaims,
     Native,
     ZkvmElf,
 }
 
 impl OperatingSystem {
+    pub fn evm_version(self) -> Option<EvmVersion> {
+        match self {
+            Self::Evm(version) => Some(version),
+            Self::BogotaVariableClaims => Some(EvmVersion::Bogota),
+            _ => None,
+        }
+    }
+
+    pub fn has_variable_claims(self) -> bool {
+        self == Self::BogotaVariableClaims
+    }
+
     fn parse(arch: Architecture, chain: Vendor, s: &str) -> Result<Self, InvalidTriple> {
         match (arch, chain) {
             (Architecture::Evm, Vendor::Ethereum) => {
@@ -152,6 +165,7 @@ impl OperatingSystem {
                     "osaka" => EvmVersion::Osaka,
                     "amsterdam" => EvmVersion::Amsterdam,
                     "bogota" => EvmVersion::Bogota,
+                    "bogota+12930" => return Ok(Self::BogotaVariableClaims),
                     _ => return Err(InvalidTriple::OsNotSupported),
                 };
                 Ok(Self::Evm(evm_version))
@@ -176,6 +190,7 @@ impl Display for OperatingSystem {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Evm(evm_version) => write!(f, "{evm_version}"),
+            Self::BogotaVariableClaims => f.write_str("bogota+12930"),
             Self::Native => write!(f, "native"),
             Self::ZkvmElf => write!(f, "zkvm-elf"),
         }
