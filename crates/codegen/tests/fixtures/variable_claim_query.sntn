@@ -1,0 +1,30 @@
+target = "evm-ethereum-bogota+12930"
+
+# Calldata is a 32-byte verifier word followed by the resolved claim.
+# Return the claim result as one 32-byte word.
+func public %query() {
+block0:
+    v0.i256 = evm_calldata_size;
+    v1.i1 = lt v0 32.i256;
+    br v1 block1 block2;
+
+block1:
+    evm_mstore 0.i256 0.i256;
+    evm_return 0.i256 32.i256;
+
+block2:
+    v2.i256 = sub v0 32.i256;
+    v3.*i8 = evm_malloc v2;
+    v4.i256 = ptr_to_int v3 i256;
+    evm_calldata_copy v4 32.i256 v2;
+    v5.i256 = evm_calldata_load 0.i256;
+    v6.i256 = evm_has_claim_mem v5 v4 v2;
+    evm_mstore 0.i256 v6;
+    evm_return 0.i256 32.i256;
+}
+
+object @ClaimQuery {
+    section runtime {
+        entry %query;
+    }
+}
