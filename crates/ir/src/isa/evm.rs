@@ -24,21 +24,35 @@ pub mod terminal_payload;
 /// those that a later fork introduced. EVM codegen enforces the requirement.
 /// The parser, printer and verifier do not depend on the fork.
 pub fn min_evm_version(is: &dyn InstSetBase, inst: &dyn Inst) -> EvmVersion {
-    let is_bogota = <&EvmApprove as InstDowncast>::downcast(is, inst).is_some()
+    if evm_proposal(is, inst).is_some() {
+        EvmVersion::Bogota
+    } else {
+        EvmVersion::Frontier
+    }
+}
+
+/// The proposal that defines an experimental instruction.
+pub fn evm_proposal(is: &dyn InstSetBase, inst: &dyn Inst) -> Option<u16> {
+    if <&EvmApprove as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmTxParam as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmFrameDataLoad as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmFrameDataCopy as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmFrameParam as InstDowncast>::downcast(is, inst).is_some()
         || <&EvmHasClaim as InstDowncast>::downcast(is, inst).is_some()
-        || <&EvmHasClaimMem as InstDowncast>::downcast(is, inst).is_some()
-        || <&EvmSetSelfDelegate as InstDowncast>::downcast(is, inst).is_some()
-        || <&EvmSetCodeFrom as InstDowncast>::downcast(is, inst).is_some()
-        || <&EvmTxTrace as InstDowncast>::downcast(is, inst).is_some()
-        || <&EvmEventDataCopy as InstDowncast>::downcast(is, inst).is_some();
-    if is_bogota {
-        EvmVersion::Bogota
+    {
+        Some(8141)
+    } else if <&EvmHasClaimMem as InstDowncast>::downcast(is, inst).is_some() {
+        Some(12930)
+    } else if <&EvmSetSelfDelegate as InstDowncast>::downcast(is, inst).is_some() {
+        Some(7851)
+    } else if <&EvmSetCodeFrom as InstDowncast>::downcast(is, inst).is_some() {
+        Some(8298)
+    } else if <&EvmTxTrace as InstDowncast>::downcast(is, inst).is_some()
+        || <&EvmEventDataCopy as InstDowncast>::downcast(is, inst).is_some()
+    {
+        Some(7906)
     } else {
-        EvmVersion::Frontier
+        None
     }
 }
 

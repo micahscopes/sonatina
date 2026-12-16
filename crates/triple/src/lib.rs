@@ -1,4 +1,4 @@
-use std::fmt::{Display, Formatter};
+use std::fmt::{self, Display, Formatter};
 
 use thiserror::Error;
 
@@ -130,7 +130,7 @@ impl Display for Vendor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatingSystem {
     Evm(EvmVersion),
-    BogotaVariableClaims,
+    BogotaWithProposals(BogotaProposals),
     Native,
     ZkvmElf,
 }
@@ -139,18 +139,24 @@ impl OperatingSystem {
     pub fn evm_version(self) -> Option<EvmVersion> {
         match self {
             Self::Evm(version) => Some(version),
-            Self::BogotaVariableClaims => Some(EvmVersion::Bogota),
+            Self::BogotaWithProposals(_) => Some(EvmVersion::Bogota),
             _ => None,
         }
     }
 
     pub fn has_variable_claims(self) -> bool {
-        self == Self::BogotaVariableClaims
+        matches!(self, Self::BogotaWithProposals(proposals) if proposals.has(12930))
     }
 
     fn parse(arch: Architecture, chain: Vendor, s: &str) -> Result<Self, InvalidTriple> {
         match (arch, chain) {
             (Architecture::Evm, Vendor::Ethereum) => {
+                if let Some(suffixes) = s
+                    .strip_prefix("bogota")
+                    .filter(|suffixes| !suffixes.is_empty())
+                {
+                    return Ok(Self::BogotaWithProposals(BogotaProposals::parse(suffixes)?));
+                }
                 let evm_version = match s {
                     "frontier" => EvmVersion::Frontier,
                     "homestead" => EvmVersion::Homestead,
@@ -165,7 +171,6 @@ impl OperatingSystem {
                     "osaka" => EvmVersion::Osaka,
                     "amsterdam" => EvmVersion::Amsterdam,
                     "bogota" => EvmVersion::Bogota,
-                    "bogota+12930" => return Ok(Self::BogotaVariableClaims),
                     _ => return Err(InvalidTriple::OsNotSupported),
                 };
                 Ok(Self::Evm(evm_version))
@@ -190,10 +195,107 @@ impl Display for OperatingSystem {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Evm(evm_version) => write!(f, "{evm_version}"),
-            Self::BogotaVariableClaims => f.write_str("bogota+12930"),
+            Self::BogotaWithProposals(proposals) => write!(f, "bogota{proposals}"),
             Self::Native => write!(f, "native"),
             Self::ZkvmElf => write!(f, "zkvm-elf"),
         }
+    }
+}
+
+/// An explicitly selected and validated set of Bogota proposals. The unsuffixed
+/// Sonatina target keeps accepting the historical set of IR instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BogotaProposals {
+    enabled: u16,
+}
+
+impl BogotaProposals {
+    // Order here determines the order of suffixes in the canonical spelling.
+    const NUMBERS: [u16; 12] = [
+        8141, 7851, 8151, 8483, 7906, 8298, 8250, 12907, 12930, 12931, 12932, 12845,
+    ];
+    const DEVNET0: u16 = 0b1111;
+
+    pub fn has(self, number: u16) -> bool {
+        Self::bit(number).is_some_and(|bit| self.enabled & bit != 0)
+    }
+
+    fn bit(number: u16) -> Option<u16> {
+        Self::NUMBERS
+            .iter()
+            .position(|&proposal| proposal == number)
+            .map(|index| 1 << index)
+    }
+
+    fn parse(mut suffixes: &str) -> Result<Self, InvalidTriple> {
+        let mut enabled = Self::DEVNET0;
+        while !suffixes.is_empty() {
+            let Some(sign @ ('+' | '-')) = suffixes.chars().next() else {
+                return Err(InvalidTriple::OsNotSupported);
+            };
+            let rest = &suffixes[1..];
+            let end = rest.find(['+', '-']).unwrap_or(rest.len());
+            let (number, remaining) = rest.split_at(end);
+            let bit = number.parse().ok().and_then(Self::bit).ok_or_else(|| {
+                InvalidTriple::InvalidProposal(format!("unknown Bogota proposal `{number}`"))
+            })?;
+            if sign == '+' {
+                enabled |= bit;
+            } else if enabled & bit != 0 {
+                enabled &= !bit;
+            } else {
+                return Err(InvalidTriple::InvalidProposal(format!(
+                    "Bogota proposal {number} is already disabled"
+                )));
+            }
+            suffixes = remaining;
+        }
+        let proposals = Self { enabled };
+        if proposals.has(7851) && proposals.has(8298) {
+            return Err(InvalidTriple::InvalidProposal(
+                "EIP-7851 and EIP-8298 both define opcode 0xa7".into(),
+            ));
+        }
+        for number in [7906, 12907, 12930, 12931, 12932, 12845] {
+            if proposals.has(number) && !proposals.has(8141) {
+                return Err(InvalidTriple::InvalidProposal(format!(
+                    "proposal {number} requires EIP-8141"
+                )));
+            }
+        }
+        if proposals.has(12931) != proposals.has(12932) {
+            return Err(InvalidTriple::InvalidProposal(
+                "EIPs PRs #12931 and #12932 must be enabled together".into(),
+            ));
+        }
+        if proposals.has(12931) && !proposals.has(12930) {
+            return Err(InvalidTriple::InvalidProposal(
+                "EIPs PRs #12931 and #12932 require variable claims (#12930)".into(),
+            ));
+        }
+        if proposals.has(12845) && proposals.has(12930) {
+            return Err(InvalidTriple::InvalidProposal(
+                "EIPs PR #12845 defines SSZ signing for word claims and conflicts with #12930"
+                    .into(),
+            ));
+        }
+        Ok(proposals)
+    }
+}
+
+impl Display for BogotaProposals {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.enabled == Self::DEVNET0 {
+            return f.write_str("+8141");
+        }
+        for (index, number) in Self::NUMBERS.into_iter().enumerate() {
+            let bit = 1 << index;
+            if (Self::DEVNET0 ^ self.enabled) & bit != 0 {
+                let sign = if self.enabled & bit == 0 { '-' } else { '+' };
+                write!(f, "{sign}{number}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -236,6 +338,9 @@ pub enum InvalidTriple {
 
     #[error("given triple consists of invalid combination")]
     InvalidCombination,
+
+    #[error("{0}")]
+    InvalidProposal(String),
 }
 
 impl Display for EvmVersion {

@@ -1,20 +1,18 @@
 use rustc_hash::FxHashSet;
 use sonatina_ir::{
-    Function, InstSetExt, Module, Type,
+    Function, I256, InstSetExt, Module, Type,
     inst::{
         control_flow,
-        evm::{
-            EvmHasClaim, EvmHasClaimMem, EvmSetCodeFrom, EvmSetSelfDelegate, inst_set::EvmInstKind,
-        },
+        evm::{EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, inst_set::EvmInstKind},
     },
     isa::{
         Isa,
-        evm::{Evm, min_evm_version},
+        evm::{Evm, evm_proposal, min_evm_version},
     },
     module::{FuncRef, ModuleCtx},
     types::{CompoundType, CompoundTypeRef},
 };
-use sonatina_triple::TargetTriple;
+use sonatina_triple::{OperatingSystem, TargetTriple};
 
 /// Neither object selection nor optimization can disambiguate a module
 /// that uses both draft meanings of the same opcode.
@@ -61,15 +59,23 @@ pub(crate) fn instruction_fork_errors(
                 let required = min_evm_version(function.inst_set(), data);
                 let requirement = if required > fork {
                     format!("requires evm-ethereum-{required} or later")
-                } else if function.dfg.downcast::<&EvmHasClaimMem>(inst).is_some()
-                    && !target.operating_system.has_variable_claims()
-                {
+                } else if evm_proposal(function.inst_set(), data) == Some(12930)
+                    && !target.operating_system.has_variable_claims() {
                     "requires evm-ethereum-bogota+12930".to_string()
                 } else if function.dfg.downcast::<&EvmHasClaim>(inst).is_some()
                     && target.operating_system.has_variable_claims()
                 {
                     "requires word-based HASCLAIM; use evm_has_claim_mem with variable claims"
                         .to_string()
+                } else if let OperatingSystem::BogotaWithProposals(proposals) = target.operating_system
+                    && let Some(number) = evm_proposal(function.inst_set(), data)
+                    && !proposals.has(number) {
+                    format!("requires proposal {number}")
+                } else if let OperatingSystem::BogotaWithProposals(proposals) = target.operating_system
+                    && !proposals.has(12931)
+                    && let Some(param) = function.dfg.downcast::<&EvmTxParam>(inst)
+                    && function.dfg.value_imm(*param.param()).is_some_and(|imm| imm.as_i256() == I256::from(0x10)) {
+                    "selector 0x10 requires EIPs PRs #12931 and #12932".to_string()
                 } else {
                     continue;
                 };

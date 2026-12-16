@@ -338,6 +338,63 @@ fn variable_claims_gate_and_preserve_memory_reads() {
 }
 
 #[test]
+fn explicit_bogota_proposals_compose_and_check_dependencies() {
+    use sonatina_triple::TargetTriple;
+
+    for target in [
+        "osaka+12930",
+        "bogota-8141+12930",
+        "bogota-8141+7906",
+        "bogota-8141+12907",
+        "bogota+8298",
+        "bogota+12930+12931",
+        "bogota+12931+12932",
+        "bogota+12930+12845",
+    ] {
+        assert!(
+            TargetTriple::parse(&format!("evm-ethereum-{target}")).is_err(),
+            "{target}"
+        );
+    }
+    for target in [
+        "bogota+8141",
+        "bogota+12907+12930+12931+12932",
+        "bogota-7851+7906+8298+12930",
+        "bogota+12845",
+    ] {
+        let input = format!("evm-ethereum-{target}");
+        assert_eq!(TargetTriple::parse(&input).unwrap().to_string(), input);
+    }
+    let txparam = "v0.i256 = evm_tx_param 16.i256;\n    evm_stop;";
+    let trace = INSTRUCTIONS
+        .iter()
+        .find(|(name, _)| *name == "evm_tx_trace")
+        .unwrap()
+        .1;
+    for (target, body, expected) in [
+        ("bogota+12930", txparam, "selector 0x10"),
+        ("bogota+12930", trace, "requires proposal 7906"),
+        ("bogota-8141", INSTRUCTIONS[0].1, "requires proposal 8141"),
+    ] {
+        let errors = EvmCompile::new(parse(&source(target, body)))
+            .compile()
+            .expect_err("proposal is disabled");
+        let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+            panic!("unexpected errors {errors:?}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
+    for (target, body) in [
+        ("bogota+12930+12931+12932", txparam),
+        ("bogota+7906+12930", trace),
+    ] {
+        EvmCompile::new(parse(&source(target, body)))
+            .compile()
+            .expect("all required proposals are active");
+    }
+}
+
+#[test]
 fn bit_scan_folds_on_osaka_and_later() {
     let fixture = include_str!("../test_files/evm/msb_search.sntn");
     for (fork, expected) in [
