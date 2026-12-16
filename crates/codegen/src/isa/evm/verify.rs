@@ -1,9 +1,9 @@
 use rustc_hash::FxHashSet;
 use sonatina_ir::{
-    Function, I256, InstSetExt, Module, Type,
+    Function, InstSetExt, Module, Type,
     inst::{
         control_flow,
-        evm::{EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, inst_set::EvmInstKind},
+        evm::{EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, inst_set::EvmInstKind},
     },
     isa::{
         Isa,
@@ -71,11 +71,6 @@ pub(crate) fn instruction_fork_errors(
                     && let Some(number) = evm_proposal(function.inst_set(), data)
                     && !proposals.has(number) {
                     format!("requires proposal {number}")
-                } else if let OperatingSystem::BogotaWithProposals(proposals) = target.operating_system
-                    && !proposals.has(12931)
-                    && let Some(param) = function.dfg.downcast::<&EvmTxParam>(inst)
-                    && function.dfg.value_imm(*param.param()).is_some_and(|imm| imm.as_i256() == I256::from(0x10)) {
-                    "selector 0x10 requires EIPs PRs #12931 and #12932".to_string()
                 } else {
                     continue;
                 };

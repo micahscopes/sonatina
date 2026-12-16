@@ -1,0 +1,15 @@
+target = "evm-ethereum-bogota+12930"
+
+func public %query() {
+block0:
+    v0.i256 = add 8.i256 8.i256;
+    v1.i256 = evm_tx_param v0;
+    evm_mstore 0.i256 v1;
+    evm_return 0.i256 32.i256;
+}
+
+object @Query {
+    section runtime {
+        entry %query;
+    }
+}

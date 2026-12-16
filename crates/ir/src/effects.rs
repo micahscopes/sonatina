@@ -765,7 +765,7 @@ record_effects! {
     };
     EvmHasClaimMem => |claim, dfg, _, sink| {
         let valid_len = dfg.value_imm(*claim.len()).is_none_or(|len| {
-            (I256::from(66)..=I256::from(130)).contains(&len.as_i256())
+            (I256::from(66)..=I256::from(EvmHasClaimMem::MAX_LEN)).contains(&len.as_i256())
         });
         if valid_len {
             sink.read_range(MEMORY, *claim.addr(), *claim.len());

@@ -24,7 +24,10 @@ use sonatina_ir::{
     cfg::ControlFlowGraph,
     inst::{
         cast::{Bitcast, IntToPtr},
-        evm::{EvmMstore, EvmRevert, inst_set::EvmInstKind, machine_inst_set::EvmMachineInstKind},
+        evm::{
+            EvmHasClaimMem, EvmMstore, EvmRevert, inst_set::EvmInstKind,
+            machine_inst_set::EvmMachineInstKind,
+        },
     },
     ir_writer::{FuncWriteCtx, InstStatement, IrWrite},
     isa::{
@@ -611,6 +614,7 @@ fn memory_layout_reservation_for_addr_len(
 fn memory_layout_reservation_from_effect(
     function: &Function,
     access: &MemoryAccess,
+    inst: InstId,
     allocation_addrs: &BitSet<ValueId>,
 ) -> Result<MemoryLayoutReservation, UnboundedFixedAccess> {
     if access.space != MEMORY {
@@ -631,7 +635,16 @@ fn memory_layout_reservation_from_effect(
         AccessLoc::LinearRange { addr, len } => memory_layout_reservation_for_addr_len(
             function,
             *addr,
-            MemoryAccessLen::Value(*len),
+            // An out-of-range HASCLAIM length returns false without reading memory.
+            // Reserve the maximum for placement only. Alias analysis still sees
+            // the actual dynamic range and constant accesses retain their size.
+            if !function.dfg.value_is_imm(*len)
+                && function.dfg.downcast::<&EvmHasClaimMem>(inst).is_some()
+            {
+                MemoryAccessLen::Known(EvmHasClaimMem::MAX_LEN)
+            } else {
+                MemoryAccessLen::Value(*len)
+            },
             allocation_addrs,
         ),
         AccessLoc::WholeSpace | AccessLoc::Unknown => {
@@ -685,7 +698,7 @@ fn reserve_function_memory_layout(
 
             for access in &function.dfg.effects(inst).accesses {
                 let reservation =
-                    memory_layout_reservation_from_effect(function, access, allocation_addrs)
+                    memory_layout_reservation_from_effect(function, access, inst, allocation_addrs)
                     .map_err(|access| {
                         let name = function.ctx().func_sig(func, |sig| sig.name().to_string());
                         let mut text = Vec::new();

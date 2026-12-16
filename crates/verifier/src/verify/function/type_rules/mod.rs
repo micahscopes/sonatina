@@ -1,6 +1,6 @@
 use sonatina_ir::{
     BlockId, GlobalVariableRef, Immediate, Inst, InstArity, InstId, Type, Value, ValueId,
-    inst::{data::SymbolRef, downcast},
+    inst::{data::SymbolRef, downcast, evm::EvmHasClaimMem},
     isa::evm::terminal_payload::terminal_payload_insts,
     module::FuncRef,
     types::{CompoundType, EnumVariantRef},
@@ -128,7 +128,11 @@ impl FunctionVerifier<'_> {
                     let len_u64 = self
                         .value_imm(len)
                         .and_then(|l| u64::try_from(l.as_i256().to_u256()).ok());
-                    (imm, len_u64)
+                    let bounded = len_u64.or_else(|| {
+                        downcast::<&EvmHasClaimMem>(self.ctx.inst_set, self.func.dfg.inst(inst_id))
+                            .map(|_| u64::from(EvmHasClaimMem::MAX_LEN))
+                    });
+                    (imm, bounded)
                 }
                 // `LinearExactImm` models backend-owned allocator bookkeeping
                 // (e.g. `evm_malloc` updating `FREE_PTR_SLOT = 0x40`), not an

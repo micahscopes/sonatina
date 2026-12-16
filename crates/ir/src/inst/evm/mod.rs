@@ -662,6 +662,11 @@ pub struct EvmHasClaimMem {
     len: ValueId,
 }
 
+impl EvmHasClaimMem {
+    /// Two length bytes, then a key and message of at most 64 bytes each.
+    pub const MAX_LEN: u32 = 2 + 64 + 64;
+}
+
 /// `SETSELFDELEGATE` (EIP-7851) schedules an ECDSA-disabled delegation to the
 /// low 160 bits of `delegate` for the current account and exits the current
 /// call frame cleanly with empty return data. Halts exceptionally in a static

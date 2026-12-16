@@ -338,6 +338,42 @@ fn variable_claims_gate_and_preserve_memory_reads() {
 }
 
 #[test]
+fn dynamic_claim_and_raw_tx_parameter_compile_at_all_levels() {
+    // Selector validity is checked at execution. Constant folding must not
+    // turn a raw TXPARAM into an unsupported instruction.
+    let folded = include_str!("fixtures/folded_tx_parameter.sntn");
+    let runtime_selector = folded.replace("add 8.i256 8.i256", "evm_calldata_size");
+    let literal = folded.replace("evm_tx_param v0", "evm_tx_param 16.i256");
+    let dynamic = folded
+        .replace(
+            "func public",
+            "evm_fixed_memory_limit = 0x140\n\nfunc public",
+        )
+        .replace("add 8.i256 8.i256", "evm_calldata_size")
+        .replace("evm_tx_param v0", "evm_has_claim_mem 1.i256 160.i256 v0");
+    for level in [OptLevel::O0, OptLevel::O2] {
+        let too_small = dynamic.replace("0x140", "0x120");
+        EvmCompile::new(parse(&too_small))
+            .with_opt_level(level)
+            .compile()
+            .expect_err("a 130-byte read starting at 160 exceeds 288 bytes");
+        for (input, opcode) in [
+            (folded, 0xb0),
+            (runtime_selector.as_str(), 0xb0),
+            (literal.as_str(), 0xb0),
+            (dynamic.as_str(), 0xb4),
+        ] {
+            let artifacts = EvmCompile::new(parse(input))
+                .with_opt_level(level)
+                .compile()
+                .expect("valid frame instruction");
+            let (_, runtime) = artifacts[0].sections.first().unwrap();
+            assert!(runtime.bytes.contains(&opcode));
+        }
+    }
+}
+
+#[test]
 fn explicit_bogota_proposals_compose_and_check_dependencies() {
     use sonatina_triple::TargetTriple;
 
@@ -372,7 +408,6 @@ fn explicit_bogota_proposals_compose_and_check_dependencies() {
         .unwrap()
         .1;
     for (target, body, expected) in [
-        ("bogota+12930", txparam, "selector 0x10"),
         ("bogota+12930", trace, "requires proposal 7906"),
         ("bogota-8141", INSTRUCTIONS[0].1, "requires proposal 8141"),
     ] {
