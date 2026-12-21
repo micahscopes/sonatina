@@ -9,7 +9,7 @@ use crate::{
     inst::evm::{
         EvmApprove, EvmEventDataCopy, EvmFrameDataCopy, EvmFrameDataLoad, EvmFrameParam,
         EvmHasClaim, EvmHasClaimMem, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, EvmTxTrace,
-        inst_set::EvmInstSet, machine_inst_set::EvmMachineInstSet,
+        EvmVouch, inst_set::EvmInstSet, machine_inst_set::EvmMachineInstSet,
     },
     types::{CompoundType, TypeStore},
 };
@@ -51,6 +51,8 @@ pub fn evm_proposal(is: &dyn InstSetBase, inst: &dyn Inst) -> Option<u16> {
         || <&EvmEventDataCopy as InstDowncast>::downcast(is, inst).is_some()
     {
         Some(7906)
+    } else if <&EvmVouch as InstDowncast>::downcast(is, inst).is_some() {
+        Some(8565)
     } else {
         None
     }

@@ -1,4 +1,4 @@
-target = "evm-ethereum-bogota"
+target = "evm-ethereum-bogota+7906"
 
 # A trace query can halt even if the result is unused. The range check in
 # EVENTDATACOPY still runs for a zero-length copy.

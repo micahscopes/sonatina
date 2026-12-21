@@ -2,6 +2,10 @@ use std::fmt::{self, Display, Formatter};
 
 use thiserror::Error;
 
+mod proposals;
+
+pub use proposals::{EVM_PROPOSALS_TOML, EVM_PROPOSALS_TOML_SHA256, ProposalCombo};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetTriple {
     /// An architecture.
@@ -144,36 +148,72 @@ impl OperatingSystem {
         }
     }
 
+    pub fn proposal_combo(self) -> Option<ProposalCombo> {
+        match self {
+            Self::Evm(EvmVersion::Osaka) => Some(ProposalCombo::OSAKA),
+            Self::Evm(EvmVersion::Amsterdam) => Some(ProposalCombo::AMSTERDAM),
+            Self::Evm(EvmVersion::Bogota) => Some(ProposalCombo::DEVNET0),
+            Self::BogotaWithProposals(proposals) => Some(proposals.combo()),
+            _ => None,
+        }
+    }
+
     pub fn has_variable_claims(self) -> bool {
-        matches!(self, Self::BogotaWithProposals(proposals) if proposals.has(12930))
+        self.proposal_combo()
+            .is_some_and(ProposalCombo::has_variable_claims)
+    }
+
+    pub fn has_vouch(self) -> bool {
+        self.proposal_combo().is_some_and(ProposalCombo::has_vouch)
+    }
+
+    pub fn has_txparam_sig_hash(self) -> bool {
+        self.proposal_combo()
+            .is_some_and(ProposalCombo::has_txparam_sig_hash)
+    }
+
+    pub fn is_legacy_combo(self) -> bool {
+        self.proposal_combo().is_some_and(ProposalCombo::is_legacy)
+    }
+
+    pub fn canonical_os_name(self) -> String {
+        self.to_string()
     }
 
     fn parse(arch: Architecture, chain: Vendor, s: &str) -> Result<Self, InvalidTriple> {
         match (arch, chain) {
             (Architecture::Evm, Vendor::Ethereum) => {
-                if let Some(suffixes) = s
-                    .strip_prefix("bogota")
-                    .filter(|suffixes| !suffixes.is_empty())
-                {
-                    return Ok(Self::BogotaWithProposals(BogotaProposals::parse(suffixes)?));
+                match s {
+                    "frontier" => return Ok(Self::Evm(EvmVersion::Frontier)),
+                    "homestead" => return Ok(Self::Evm(EvmVersion::Homestead)),
+                    "byzantium" => return Ok(Self::Evm(EvmVersion::Byzantium)),
+                    "constantinople" => return Ok(Self::Evm(EvmVersion::Constantinople)),
+                    "berlin" => return Ok(Self::Evm(EvmVersion::Berlin)),
+                    "istanbul" => return Ok(Self::Evm(EvmVersion::Istanbul)),
+                    "london" => return Ok(Self::Evm(EvmVersion::London)),
+                    "paris" => return Ok(Self::Evm(EvmVersion::Paris)),
+                    "shanghai" => return Ok(Self::Evm(EvmVersion::Shanghai)),
+                    "cancun" => return Ok(Self::Evm(EvmVersion::Cancun)),
+                    _ => {}
                 }
-                let evm_version = match s {
-                    "frontier" => EvmVersion::Frontier,
-                    "homestead" => EvmVersion::Homestead,
-                    "byzantium" => EvmVersion::Byzantium,
-                    "constantinople" => EvmVersion::Constantinople,
-                    "berlin" => EvmVersion::Berlin,
-                    "istanbul" => EvmVersion::Istanbul,
-                    "london" => EvmVersion::London,
-                    "paris" => EvmVersion::Paris,
-                    "shanghai" => EvmVersion::Shanghai,
-                    "cancun" => EvmVersion::Cancun,
-                    "osaka" => EvmVersion::Osaka,
-                    "amsterdam" => EvmVersion::Amsterdam,
-                    "bogota" => EvmVersion::Bogota,
-                    _ => return Err(InvalidTriple::OsNotSupported),
-                };
-                Ok(Self::Evm(evm_version))
+                match ProposalCombo::parse(s) {
+                    Ok(ProposalCombo::OSAKA) => Ok(Self::Evm(EvmVersion::Osaka)),
+                    Ok(ProposalCombo::AMSTERDAM) => Ok(Self::Evm(EvmVersion::Amsterdam)),
+                    Ok(ProposalCombo::DEVNET0) => Ok(Self::Evm(EvmVersion::Bogota)),
+                    Ok(combo) => Ok(Self::BogotaWithProposals(BogotaProposals { combo })),
+                    Err(err) => {
+                        if s.starts_with("bogota")
+                            || s.starts_with("osaka")
+                            || s.starts_with("amsterdam")
+                            || s.starts_with("hegota")
+                            || s.bytes().any(|b| b.is_ascii_uppercase())
+                        {
+                            Err(err)
+                        } else {
+                            Err(InvalidTriple::OsNotSupported)
+                        }
+                    }
+                }
             }
             (
                 Architecture::X86_64 | Architecture::Aarch64 | Architecture::Wasm32,
@@ -195,107 +235,57 @@ impl Display for OperatingSystem {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Evm(evm_version) => write!(f, "{evm_version}"),
-            Self::BogotaWithProposals(proposals) => write!(f, "bogota{proposals}"),
+            Self::BogotaWithProposals(proposals) => write!(f, "{proposals}"),
             Self::Native => write!(f, "native"),
             Self::ZkvmElf => write!(f, "zkvm-elf"),
         }
     }
 }
 
-/// An explicitly selected and validated set of Bogota proposals. The unsuffixed
-/// Sonatina target keeps accepting the historical set of IR instructions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An explicitly selected entry from the Bogota proposal combinations table.
+/// Unsuffixed `evm-ethereum-bogota` resolves to `devnet0` (`OperatingSystem::Evm(EvmVersion::Bogota)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BogotaProposals {
-    enabled: u16,
+    combo: ProposalCombo,
 }
 
 impl BogotaProposals {
-    // Order here determines the order of suffixes in the canonical spelling.
-    const NUMBERS: [u16; 12] = [
-        8141, 7851, 8151, 8483, 7906, 8298, 8250, 12907, 12930, 12931, 12932, 12845,
-    ];
-    const DEVNET0: u16 = 0b1111;
+    pub fn combo(self) -> ProposalCombo {
+        self.combo
+    }
+
+    pub fn canonical(self) -> &'static str {
+        self.combo.canonical()
+    }
+
+    pub fn is_legacy(self) -> bool {
+        self.combo.is_legacy()
+    }
+
+    pub fn enabled_ids(self) -> &'static [u16] {
+        self.combo.enabled_ids()
+    }
 
     pub fn has(self, number: u16) -> bool {
-        Self::bit(number).is_some_and(|bit| self.enabled & bit != 0)
+        self.combo.has(number)
     }
 
-    fn bit(number: u16) -> Option<u16> {
-        Self::NUMBERS
-            .iter()
-            .position(|&proposal| proposal == number)
-            .map(|index| 1 << index)
+    pub fn has_variable_claims(self) -> bool {
+        self.combo.has_variable_claims()
     }
 
-    fn parse(mut suffixes: &str) -> Result<Self, InvalidTriple> {
-        let mut enabled = Self::DEVNET0;
-        while !suffixes.is_empty() {
-            let Some(sign @ ('+' | '-')) = suffixes.chars().next() else {
-                return Err(InvalidTriple::OsNotSupported);
-            };
-            let rest = &suffixes[1..];
-            let end = rest.find(['+', '-']).unwrap_or(rest.len());
-            let (number, remaining) = rest.split_at(end);
-            let bit = number.parse().ok().and_then(Self::bit).ok_or_else(|| {
-                InvalidTriple::InvalidProposal(format!("unknown Bogota proposal `{number}`"))
-            })?;
-            if sign == '+' {
-                enabled |= bit;
-            } else if enabled & bit != 0 {
-                enabled &= !bit;
-            } else {
-                return Err(InvalidTriple::InvalidProposal(format!(
-                    "Bogota proposal {number} is already disabled"
-                )));
-            }
-            suffixes = remaining;
-        }
-        let proposals = Self { enabled };
-        if proposals.has(7851) && proposals.has(8298) {
-            return Err(InvalidTriple::InvalidProposal(
-                "EIP-7851 and EIP-8298 both define opcode 0xa7".into(),
-            ));
-        }
-        for number in [7906, 12907, 12930, 12931, 12932, 12845] {
-            if proposals.has(number) && !proposals.has(8141) {
-                return Err(InvalidTriple::InvalidProposal(format!(
-                    "proposal {number} requires EIP-8141"
-                )));
-            }
-        }
-        if proposals.has(12931) != proposals.has(12932) {
-            return Err(InvalidTriple::InvalidProposal(
-                "EIPs PRs #12931 and #12932 must be enabled together".into(),
-            ));
-        }
-        if proposals.has(12931) && !proposals.has(12930) {
-            return Err(InvalidTriple::InvalidProposal(
-                "EIPs PRs #12931 and #12932 require variable claims (#12930)".into(),
-            ));
-        }
-        if proposals.has(12845) && proposals.has(12930) {
-            return Err(InvalidTriple::InvalidProposal(
-                "EIPs PR #12845 defines SSZ signing for word claims and conflicts with #12930"
-                    .into(),
-            ));
-        }
-        Ok(proposals)
+    pub fn has_vouch(self) -> bool {
+        self.combo.has_vouch()
+    }
+
+    pub fn has_txparam_sig_hash(self) -> bool {
+        self.combo.has_txparam_sig_hash()
     }
 }
 
 impl Display for BogotaProposals {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        if self.enabled == Self::DEVNET0 {
-            return f.write_str("+8141");
-        }
-        for (index, number) in Self::NUMBERS.into_iter().enumerate() {
-            let bit = 1 << index;
-            if (Self::DEVNET0 ^ self.enabled) & bit != 0 {
-                let sign = if self.enabled & bit == 0 { '-' } else { '+' };
-                write!(f, "{sign}{number}")?;
-            }
-        }
-        Ok(())
+        f.write_str(self.combo.canonical())
     }
 }
 

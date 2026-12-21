@@ -145,7 +145,10 @@ pub enum OpCode {
     LOG2 = 0xA2,
     LOG3 = 0xA3,
     LOG4 = 0xA4,
-    // A5-A6 unused
+    // VOUCH (EIP-8565): tentative opcode byte 0xA5, may change to avoid a collision.
+    // Static gas cost is 100; pops key (top) then value; halts in a static call.
+    VOUCH = 0xA5,
+    // A6 unused
     // SETCODEFROM shares byte 0xA7 with SETSELFDELEGATE, though SETSELFDELEGATE
     // terminates the frame with no result while SETCODEFROM falls through with a
     // word result. The IR keeps them distinct, the backend rejects using both in
@@ -187,6 +190,7 @@ mod tests {
     #[test]
     fn frame_transaction_opcode_bytes_follow_eip_8141() {
         for (op, byte) in [
+            (OpCode::VOUCH, 0xA5),
             (OpCode::APPROVE, 0xAA),
             (OpCode::TXPARAM, 0xB0),
             (OpCode::FRAMEDATALOAD, 0xB1),

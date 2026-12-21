@@ -110,6 +110,7 @@ pub struct EvmMachineInstSet(
     evm::EvmSetCodeFrom,
     evm::EvmTxTrace,
     evm::EvmEventDataCopy,
+    evm::EvmVouch,
     evm::EvmStop,
     evm::EvmInvalid,
 );

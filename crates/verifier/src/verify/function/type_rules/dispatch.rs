@@ -2412,6 +2412,7 @@ impl_evm_no_result_rule!(
     evm::EvmMstore8,
     evm::EvmSstore,
     evm::EvmTstore,
+    evm::EvmVouch,
     evm::EvmMcopy,
     evm::EvmLog0,
     evm::EvmLog1,

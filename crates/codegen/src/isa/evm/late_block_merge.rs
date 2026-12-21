@@ -373,10 +373,12 @@ pub(crate) fn opcode_stack_summary(op: OpCode) -> StackSummary {
             min_before: 1,
             delta: -1,
         },
-        OpCode::MSTORE | OpCode::MSTORE8 | OpCode::SSTORE | OpCode::TSTORE => StackSummary {
-            min_before: 2,
-            delta: -2,
-        },
+        OpCode::MSTORE | OpCode::MSTORE8 | OpCode::SSTORE | OpCode::TSTORE | OpCode::VOUCH => {
+            StackSummary {
+                min_before: 2,
+                delta: -2,
+            }
+        }
         OpCode::JUMP => StackSummary {
             min_before: 1,
             delta: -1,

@@ -20,7 +20,7 @@ use crate::{
             EvmPrevRandao, EvmReturn, EvmReturnCode, EvmReturnDataCopy, EvmReturnDataSize,
             EvmRevert, EvmRevertWord, EvmSelfBalance, EvmSelfDestruct, EvmSetCodeFrom,
             EvmSetSelfDelegate, EvmSload, EvmSstore, EvmStaticCall, EvmStop, EvmTimestamp,
-            EvmTload, EvmTstore, EvmTxParam, EvmTxTrace,
+            EvmTload, EvmTstore, EvmTxParam, EvmTxTrace, EvmVouch,
         },
     },
     isa::evm::space::{CALLDATA, CODE, MEMORY, RETURNDATA, STORAGE, TRANSIENT},
@@ -754,6 +754,7 @@ record_effects! {
         sink.add_other(OtherEffects::ALLOC);
     };
     EvmSelfDestruct => |_, _, _, sink| sink.add_other(OtherEffects::MUTATE | OtherEffects::CONTROL);
+    EvmVouch => |_, _, _, sink| sink.add_other(OtherEffects::MUTATE | OtherEffects::CONTROL);
     EvmSetSelfDelegate, EvmSetCodeFrom => |_, _, _, sink| {
         sink.add_other(OtherEffects::OBSERVE | OtherEffects::MUTATE | OtherEffects::CONTROL);
     };

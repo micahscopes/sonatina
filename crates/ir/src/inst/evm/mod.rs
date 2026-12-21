@@ -722,3 +722,20 @@ pub struct EvmEventDataCopy {
 pub struct EvmSetCodeFrom {
     source: ValueId,
 }
+
+/// `VOUCH` (EIP-8565) records `(key, val)` in the current account's
+/// transaction-scoped vouch storage consulted by `ecRecover`. Pops `key` from
+/// the top of the stack, then `val`, and pushes none. Static gas cost is 100;
+/// halts exceptionally in a static context. Opcode byte `0xa5` is tentative and
+/// may change to avoid a collision. Requires EIP-8565.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Inst)]
+#[inst(side_effect(crate::inst::SideEffect::Write))]
+pub struct EvmVouch {
+    key: ValueId,
+    val: ValueId,
+}
+
+impl EvmVouch {
+    /// Static gas cost specified by EIP-8565 (`VOUCH_GAS`).
+    pub const GAS: u64 = 100;
+}

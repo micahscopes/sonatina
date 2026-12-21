@@ -186,4 +186,5 @@ pub struct EvmInstSet(
     evm::EvmSetCodeFrom,
     evm::EvmTxTrace,
     evm::EvmEventDataCopy,
+    evm::EvmVouch,
 );

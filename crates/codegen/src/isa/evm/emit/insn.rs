@@ -391,6 +391,7 @@ impl EvmMachineFunctionLowering<'_> {
             EvmMachineInstKind::EvmSetCodeFrom(_) => basic_op(ctx, &[OpCode::SETSELFDELEGATE]),
             EvmMachineInstKind::EvmTxTrace(_) => basic_op(ctx, &[OpCode::TXTRACE]),
             EvmMachineInstKind::EvmEventDataCopy(_) => basic_op(ctx, &[OpCode::EVENTDATACOPY]),
+            EvmMachineInstKind::EvmVouch(_) => basic_op(ctx, &[OpCode::VOUCH]),
             EvmMachineInstKind::GetFunctionPtr(get_fn) => {
                 let func = *get_fn.func();
                 emit_pre_actions(ctx, alloc.pre_inst(insn));

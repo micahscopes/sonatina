@@ -199,6 +199,7 @@ define_inst_set_base! {
     evm::EvmSetCodeFrom,
     evm::EvmTxTrace,
     evm::EvmEventDataCopy,
+    evm::EvmVouch,
 
     }
 }

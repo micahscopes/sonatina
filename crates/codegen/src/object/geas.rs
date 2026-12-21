@@ -475,7 +475,10 @@ fn write_target(out: &mut impl Write, target: &impl fmt::Display, version: &str)
 // Keep this match exhaustive so new enum entries require an explicit choice.
 fn geas_mnemonic(op: OpCode, fork: Fork) -> Option<&'static str> {
     Some(match op {
-        OpCode::SETSELFDELEGATE | OpCode::TXTRACE | OpCode::EVENTDATACOPY => return None,
+        OpCode::VOUCH
+        | OpCode::SETSELFDELEGATE
+        | OpCode::TXTRACE
+        | OpCode::EVENTDATACOPY => return None,
         OpCode::APPROVE
         | OpCode::TXPARAM
         | OpCode::FRAMEDATALOAD
@@ -659,6 +662,7 @@ mod tests {
     #[test]
     fn geas_frame_transaction_opcodes_are_raw_bytes() {
         for (op, expected) in [
+            (OpCode::VOUCH, "    #bytes 0xa5 ; VOUCH"),
             (OpCode::APPROVE, "    #bytes 0xaa ; APPROVE"),
             (OpCode::TXPARAM, "    #bytes 0xb0 ; TXPARAM"),
             (OpCode::FRAMEDATALOAD, "    #bytes 0xb1 ; FRAMEDATALOAD"),

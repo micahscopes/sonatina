@@ -45,6 +45,7 @@ const INSTRUCTIONS: &[(&str, &str)] = &[
         "evm_set_code_from",
         "v0.i256 = evm_set_code_from 1.i256;\n    evm_stop;",
     ),
+    ("evm_vouch", "evm_vouch 1.i256 2.i256;\n    evm_stop;"),
 ];
 
 fn source(fork: impl std::fmt::Display, body: &str) -> String {
@@ -378,28 +379,45 @@ fn explicit_bogota_proposals_compose_and_check_dependencies() {
     use sonatina_triple::TargetTriple;
 
     for target in [
-        "osaka+12930",
+        "osaka+7906",
         "bogota-8141+12930",
-        "bogota-8141+7906",
-        "bogota-8141+12907",
+        "bogota-8141+8250",
         "bogota+8298",
+        "bogota+7851+8298",
         "bogota+12930+12931",
         "bogota+12931+12932",
         "bogota+12930+12845",
+        "bogota@70b153fe+12930",
+        "bogota@70b153fe+12931",
+        "bogota@70b153fe+12845",
+        "bogota@latest+12932",
+        "bogota-8141",
     ] {
         assert!(
             TargetTriple::parse(&format!("evm-ethereum-{target}")).is_err(),
             "{target}"
         );
     }
-    for target in [
-        "bogota+8141",
-        "bogota+12907+12930+12931+12932",
-        "bogota-7851+7906+8298+12930",
-        "bogota+12845",
+    for (input, canonical) in [
+        ("bogota", "bogota"),
+        ("bogota+8141", "bogota"),
+        ("hegota-devnet-0", "bogota"),
+        ("bogota@latest", "bogota@70b153fe"),
+        ("bogota@70b153fe", "bogota@70b153fe"),
+        ("bogota@70b153fe+12932", "bogota@70b153fe+12932"),
+        ("bogota@70b153fe+12907", "bogota@70b153fe+12907"),
+        ("bogota@c3fefb29", "bogota@c3fefb29"),
+        ("bogota+12845", "bogota+12845"),
+        ("bogota+12932+12930+12931", "bogota+12930+12931+12932"),
+        ("bogota-eip8298", "bogota-7851+8298"),
     ] {
-        let input = format!("evm-ethereum-{target}");
-        assert_eq!(TargetTriple::parse(&input).unwrap().to_string(), input);
+        assert_eq!(
+            TargetTriple::parse(&format!("evm-ethereum-{input}"))
+                .unwrap()
+                .to_string(),
+            format!("evm-ethereum-{canonical}"),
+            "{input}"
+        );
     }
     let txparam = "v0.i256 = evm_tx_param 16.i256;\n    evm_stop;";
     let trace = INSTRUCTIONS
@@ -407,9 +425,26 @@ fn explicit_bogota_proposals_compose_and_check_dependencies() {
         .find(|(name, _)| *name == "evm_tx_trace")
         .unwrap()
         .1;
+    let set_code_from = INSTRUCTIONS
+        .iter()
+        .find(|(name, _)| *name == "evm_set_code_from")
+        .unwrap()
+        .1;
+    let set_self_delegate = INSTRUCTIONS
+        .iter()
+        .find(|(name, _)| *name == "evm_set_self_delegate")
+        .unwrap()
+        .1;
     for (target, body, expected) in [
+        ("bogota", trace, "requires proposal 7906"),
+        ("bogota", set_code_from, "requires proposal 8298"),
         ("bogota+12930", trace, "requires proposal 7906"),
-        ("bogota-8141", INSTRUCTIONS[0].1, "requires proposal 8141"),
+        ("bogota-7851", set_self_delegate, "requires proposal 7851"),
+        (
+            "bogota-7851+8298",
+            set_self_delegate,
+            "requires proposal 7851",
+        ),
     ] {
         let errors = EvmCompile::new(parse(&source(target, body)))
             .compile()
@@ -422,11 +457,154 @@ fn explicit_bogota_proposals_compose_and_check_dependencies() {
     for (target, body) in [
         ("bogota+12930+12931+12932", txparam),
         ("bogota+7906+12930", trace),
+        ("bogota-7851+8298", set_code_from),
     ] {
         EvmCompile::new(parse(&source(target, body)))
             .compile()
             .expect("all required proposals are active");
     }
+}
+
+#[test]
+fn vouch_gating_and_opcode_encoding() {
+    let body = "evm_vouch 17.i256 34.i256;\n    evm_stop;";
+    for target in [
+        "bogota",
+        "bogota+12930",
+        "bogota+12930+12931+12932",
+        "bogota@c3fefb29",
+        "hegota-v0.1.0",
+        "bogota-frames",
+    ] {
+        let errors = EvmCompile::new(parse(&source(target, body)))
+            .compile()
+            .expect_err("VOUCH requires EIP-8565");
+        let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+            panic!("{target}: unexpected errors {errors:?}");
+        };
+        assert!(message.contains("requires proposal 8565"), "{target}: {message}");
+    }
+    for target in [
+        "bogota@70b153fe",
+        "bogota@latest",
+        "bogota@70b153fe+12932",
+        "bogota@70b153fe+12907",
+    ] {
+        for opt_level in [OptLevel::O0, OptLevel::O2] {
+            let artifacts = EvmCompile::new(parse(&source(target, body)))
+                .with_opt_level(opt_level)
+                .compile()
+                .expect("EIP-8565 is enabled");
+            let (_, runtime) = artifacts[0].sections.first().expect("runtime section");
+            // Top of stack is key (0x11), second is value (0x22).
+            let expected = [0x60, 0x22, 0x60, 0x11, 0xa5];
+            assert!(
+                runtime
+                    .bytes
+                    .windows(expected.len())
+                    .any(|w| w == expected),
+                "{target} ({opt_level:?}): expected {expected:02x?} in {:02x?}",
+                runtime.bytes
+            );
+        }
+    }
+}
+
+#[test]
+fn txparam_sig_hash_and_keyed_nonce_selectors() {
+    let sig_hash = "v0.i256 = evm_tx_param 8.i256;\n    evm_stop;";
+    for target in [
+        "bogota@70b153fe",
+        "bogota@latest",
+        "bogota@70b153fe+12932",
+        "bogota@70b153fe+12907",
+        "bogota@c3fefb29",
+    ] {
+        for opt_level in [OptLevel::O0, OptLevel::O2] {
+            let errors = EvmCompile::new(parse(&source(target, sig_hash)))
+                .with_opt_level(opt_level)
+                .compile()
+                .expect_err("TXPARAM(0x08) is removed on master targets");
+            let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+                panic!("{target}: unexpected errors {errors:?}");
+            };
+            assert!(message.contains("0x08"), "{target}: {message}");
+        }
+        // EIP-8250 renumbered selectors 0x0C..=0x0F are not rejected.
+        for sel in [0x0c, 0x0d, 0x0e, 0x0f] {
+            let body = format!("v0.i256 = evm_tx_param {sel}.i256;\n    evm_stop;");
+            let artifacts = EvmCompile::new(parse(&source(target, &body)))
+                .compile()
+                .expect("selector 0x0c..=0x0f should be accepted");
+            let (_, runtime) = artifacts[0].sections.first().expect("runtime section");
+            assert!(runtime.bytes.contains(&0xb0), "missing TXPARAM");
+        }
+    }
+    for target in ["bogota", "bogota+12930", "bogota+12930+12931+12932"] {
+        let artifacts = EvmCompile::new(parse(&source(target, sig_hash)))
+            .compile()
+            .expect("legacy targets retain TXPARAM(0x08)");
+        let (_, runtime) = artifacts[0].sections.first().expect("runtime section");
+        assert!(runtime.bytes.contains(&0xb0), "missing TXPARAM");
+    }
+}
+
+#[test]
+fn master_targets_require_variable_claims_and_allow_initcode_set_self_delegate() {
+    let mem_claim = "evm_mstore8 0.i256 32.i256;
+    v0.i256 = evm_has_claim_mem 1.i256 0.i256 66.i256;
+    evm_stop;";
+    let word_claim = "v0.i256 = evm_has_claim 1.i256 2.i256 3.i256;\n    evm_stop;";
+    for target in [
+        "bogota@70b153fe",
+        "bogota@latest",
+        "bogota@70b153fe+12932",
+        "bogota@70b153fe+12907",
+        "bogota@c3fefb29",
+    ] {
+        for opt_level in [OptLevel::O0, OptLevel::O2] {
+            let artifacts = EvmCompile::new(parse(&source(target, mem_claim)))
+                .with_opt_level(opt_level)
+                .compile()
+                .expect("master targets enable variable-length HASCLAIM");
+            let (_, runtime) = artifacts[0].sections.first().expect("runtime section");
+            assert!(runtime.bytes.contains(&0xb4), "missing HASCLAIM");
+
+            let errors = EvmCompile::new(parse(&source(target, word_claim)))
+                .with_opt_level(opt_level)
+                .compile()
+                .expect_err("word-based HASCLAIM is rejected on variable-claim targets");
+            let [ObjectCompileError::UnsupportedTarget { message, .. }] = errors.as_slice() else {
+                panic!("{target}: unexpected errors {errors:?}");
+            };
+            assert!(
+                message.contains("word-based HASCLAIM"),
+                "{target}: {message}"
+            );
+        }
+    }
+
+    // S01: SETSELFDELEGATE is allowed in creation/init sections.
+    let init_src = r#"
+target = "evm-ethereum-bogota@70b153fe"
+
+func public %init() {
+block0:
+    evm_set_self_delegate 1.i256;
+}
+
+object @Contract {
+    section init {
+        entry %init;
+    }
+}
+"#;
+    let artifacts = EvmCompile::new(parse(init_src))
+        .with_opt_level(OptLevel::O2)
+        .compile()
+        .expect("SETSELFDELEGATE is allowed in initcode");
+    let (_, init) = artifacts[0].sections.first().expect("init section");
+    assert!(init.bytes.contains(&0xa7), "missing SETSELFDELEGATE");
 }
 
 #[test]

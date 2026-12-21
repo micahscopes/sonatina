@@ -93,6 +93,7 @@ super::impl_inst_build! {EvmSetSelfDelegate, (delegate: ValueId)}
 super::impl_inst_build! {EvmSetCodeFrom, (source: ValueId)}
 super::impl_inst_build! {EvmTxTrace, (param: ValueId, index: ValueId)}
 super::impl_inst_build! {EvmEventDataCopy, (index: ValueId, dst_addr: ValueId, data_offset: ValueId, len: ValueId)}
+super::impl_inst_build! {EvmVouch, (key: ValueId, val: ValueId)}
 
 fn build_evm_keccak256_words(
     ctx: &mut BuildCtx,

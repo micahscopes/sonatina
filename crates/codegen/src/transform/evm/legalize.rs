@@ -423,6 +423,7 @@ fn gives_wider_word(kind: EvmInstKind<'_>, width: ScalarWidth) -> bool {
         | EvmInstKind::EvmSstore(_)
         | EvmInstKind::EvmMcopy(_)
         | EvmInstKind::EvmTstore(_)
+        | EvmInstKind::EvmVouch(_)
         | EvmInstKind::EvmLog0(_)
         | EvmInstKind::EvmLog1(_)
         | EvmInstKind::EvmLog2(_)

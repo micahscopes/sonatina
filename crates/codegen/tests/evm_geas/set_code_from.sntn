@@ -1,4 +1,4 @@
-target = "evm-ethereum-bogota"
+target = "evm-ethereum-bogota-7851+8298"
 
 func public %runtime() {
     block0:

@@ -1,9 +1,11 @@
 use rustc_hash::FxHashSet;
 use sonatina_ir::{
-    Function, InstSetExt, Module, Type,
+    Function, I256, InstSetExt, Module, Type,
     inst::{
         control_flow,
-        evm::{EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, inst_set::EvmInstKind},
+        evm::{
+            EvmHasClaim, EvmSetCodeFrom, EvmSetSelfDelegate, EvmTxParam, inst_set::EvmInstKind,
+        },
     },
     isa::{
         Isa,
@@ -12,7 +14,7 @@ use sonatina_ir::{
     module::{FuncRef, ModuleCtx},
     types::{CompoundType, CompoundTypeRef},
 };
-use sonatina_triple::{OperatingSystem, TargetTriple};
+use sonatina_triple::TargetTriple;
 
 /// Neither object selection nor optimization can disambiguate a module
 /// that uses both draft meanings of the same opcode.
@@ -57,19 +59,32 @@ pub(crate) fn instruction_fork_errors(
             for inst in function.layout.iter_all_insts() {
                 let data = function.dfg.inst(inst);
                 let required = min_evm_version(function.inst_set(), data);
+                let proposal = evm_proposal(function.inst_set(), data);
+                let combo = target.operating_system.proposal_combo();
                 let requirement = if required > fork {
                     format!("requires evm-ethereum-{required} or later")
-                } else if evm_proposal(function.inst_set(), data) == Some(12930)
-                    && !target.operating_system.has_variable_claims() {
-                    "requires evm-ethereum-bogota+12930".to_string()
+                } else if let Some(tx_param) = function.dfg.downcast::<&EvmTxParam>(inst)
+                    && combo.is_some_and(|c| c.has(8141) && !c.has_txparam_sig_hash())
+                    && function
+                        .dfg
+                        .value_imm(*tx_param.param())
+                        .is_some_and(|imm| imm.as_i256() == I256::from(0x08))
+                {
+                    "TXPARAM(0x08) (TXPARAM_SIG_HASH) was removed in this target revision; use HASCLAIM with a zero msg".to_string()
+                } else if proposal == Some(12930) {
+                    if target.operating_system.has_variable_claims() {
+                        continue;
+                    }
+                    "requires variable claims (e.g. evm-ethereum-bogota+12930 or evm-ethereum-bogota@70b153fe)".to_string()
                 } else if function.dfg.downcast::<&EvmHasClaim>(inst).is_some()
                     && target.operating_system.has_variable_claims()
                 {
                     "requires word-based HASCLAIM; use evm_has_claim_mem with variable claims"
                         .to_string()
-                } else if let OperatingSystem::BogotaWithProposals(proposals) = target.operating_system
-                    && let Some(number) = evm_proposal(function.inst_set(), data)
-                    && !proposals.has(number) {
+                } else if let Some(combo) = combo
+                    && let Some(number) = proposal
+                    && !combo.has(number)
+                {
                     format!("requires proposal {number}")
                 } else {
                     continue;
