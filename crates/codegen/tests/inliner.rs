@@ -2503,6 +2503,167 @@ func public %caller(v0.i32, v1.i32) -> i32 {
     assert!(stats.full_calls_inlined >= 2);
 }
 
+#[test]
+fn checked_offset_specialization_keeps_dynamic_guards_and_growth_limits() {
+    // The two overflow edges fold with a known offset. The two calldata
+    // checks must stay. A second call with an unknown offset keeps the body.
+    let source = r#"
+target = "evm-ethereum-london"
+
+func private %end(v0.i256, v1.i256) -> i256 {
+    block0:
+        (v2.i256, v3.i1) = uaddo v1 32.i256;
+        br v3 block6 block1;
+    block1:
+        v4.i1 = eq v0 v2;
+        br v4 block2 block4;
+    block2:
+        (v5.i256, v6.i1) = uaddo v2 64.i256;
+        br v6 block6 block3;
+    block3:
+        v7.i256 = evm_calldata_load v5;
+        v8.i1 = is_zero v7;
+        br v8 block5 block7;
+    block4:
+        evm_revert 0.i256 0.i256;
+    block5:
+        return v5;
+    block6:
+        evm_revert 0.i256 32.i256;
+    block7:
+        evm_revert 0.i256 0.i256;
+}
+
+func public %caller(v0.i256, v1.i256) -> i256 {
+    block0:
+        v2.i256 = call %end v0 100.i256;
+        v3.i256 = call %end v0 v1;
+        v4.i256 = add v2 v3;
+        return v4;
+}
+"#;
+    let config = InlinerConfig {
+        max_inlinee_blocks: 6,
+        max_single_use_caller_insts: 0,
+        ..Pipeline::speed().inliner_config
+    };
+    let run = |input: &str, config| {
+        let mut parsed = sonatina_parser::parse_module(input).unwrap();
+        let stats = Inliner::new(config).run(&mut parsed.module);
+        assert_module_verified(&parsed.module);
+        (dump_module(&parsed.module), stats)
+    };
+    let (dump, stats) = run(source, config);
+    assert_eq!(stats.full_calls_inlined, 1, "{dump}");
+    assert_eq!(dump.matches("call %end").count(), 1);
+    assert_eq!(dump.matches("evm_calldata_load").count(), 2);
+    // The raw block cap still applies when the small-helper cap is looser.
+    // A callee that already fits the raw cap can also expose a constant.
+    for settings in [
+        InlinerConfig {
+            small_function_block_limit: 0,
+            ..config
+        },
+        InlinerConfig {
+            max_inlinee_blocks: 8,
+            inline_threshold: -1000,
+            ..config
+        },
+    ] {
+        assert_eq!(run(source, settings).1.full_calls_inlined, 1);
+    }
+    for (from, to) in [
+        ("return v5;", "return v7;"),
+        ("return v5;", "return 196.i256;"),
+        ("add v2 v3", "add v1 v3"),
+        ("return v4;", "evm_revert 0.i256 0.i256;"),
+    ] {
+        assert_eq!(
+            run(&source.replace(from, to), config).1.full_calls_inlined,
+            0,
+            "{to}"
+        );
+    }
+
+    // Inlining a read into the helper first consumes one level of depth.
+    let nested = source
+        .replace("evm_calldata_load v5", "call %read v5")
+        .replace(
+            "func private %end",
+            r#"func private %read(v0.i256) -> i256 {
+    block0:
+        v1.i256 = evm_calldata_load v0;
+        return v1;
+}
+
+func private %end"#,
+        );
+    let nested_config = InlinerConfig {
+        enable_single_block_splice: false,
+        max_inline_depth: 1,
+        ..config
+    };
+    let (shallow, stats) = run(&nested, nested_config);
+    assert!(stats.skipped_depth > 0, "{shallow}");
+    assert_eq!(shallow.matches("call %end").count(), 2);
+    let (deep, _) = run(
+        &nested,
+        InlinerConfig {
+            max_inline_depth: 2,
+            ..nested_config
+        },
+    );
+    assert_eq!(deep.matches("call %end").count(), 1, "{deep}");
+
+    // A constant argument returned through unchanged guards saves no work.
+    let unchanged = source
+        .replace("uaddo v1", "uaddo v0")
+        .replace("return v5;", "return v1;");
+    let size = InlinerConfig {
+        max_single_use_caller_insts: 0,
+        inline_threshold: -1000,
+        ..Pipeline::size().inliner_config
+    };
+    assert_eq!(run(source, size).1.full_calls_inlined, 1);
+    assert_eq!(run(&unchanged, size).1.full_calls_inlined, 0);
+
+    // Without specialization the raw block cap rejects both calls first.
+    let disabled = InlinerConfig {
+        small_function_inst_limit: 0,
+        max_growth_per_caller: 1,
+        ..config
+    };
+    let (_, stats) = run(source, disabled);
+    assert!(stats.skipped_inlinee_size >= 2);
+    assert_eq!(stats.skipped_caller_growth, 0);
+
+    for config in [
+        InlinerConfig {
+            max_inlinee_insts: 0,
+            ..config
+        },
+        InlinerConfig {
+            max_inlinee_insts: 8,
+            ..config
+        },
+        InlinerConfig {
+            max_growth_per_caller: 1,
+            ..config
+        },
+        InlinerConfig {
+            max_total_growth: 1,
+            ..config
+        },
+        InlinerConfig {
+            max_inlinee_blocks: 3,
+            small_function_block_limit: 6,
+            ..config
+        },
+    ] {
+        assert_eq!(run(source, config).1.full_calls_inlined, 0);
+    }
+}
+
 /// A small bounds-checked read, called twice from `%caller`'s `BODY`.
 const BOUNDED_READ: &str = r#"
 target = "evm-ethereum-london"
@@ -3944,4 +4105,158 @@ fn agg_make_splices_like_its_insert_chain() {
             assert_eq!(stats.calls_spliced, spliced, "{build}");
         }
     }
+}
+
+#[test]
+fn projected_constructor_splice_charges_for_field_computations() {
+    let source = r#"
+target = "evm-ethereum-london"
+
+type @path = { i256, i256, i256 };
+
+func private %path(v0.i256, v1.i256) -> @path {
+    block0:
+        v2.i256 = shl v1 1.i256;
+        v3.i256 = sub v2 1.i256;
+        v4.i256 = and v0 v3;
+        v5.@path = agg.make @path v4 v1 0.i256;
+        return v5;
+}
+
+func public %caller(v0.i256, v1.i256) -> i256 {
+    block0:
+        v2.@path = call %path v0 10.i256;
+        v3.i256 = extract_value v2 0.i256;
+        v4.@path = call %path v1 5.i256;
+        v5.i256 = extract_value v4 0.i256;
+        v6.i256 = add v3 v5;
+        return v6;
+}
+"#;
+    let run = |source: &str, cap| {
+        let mut parsed = sonatina_parser::parse_module(source).unwrap();
+        let mut inliner = Inliner::new(InlinerConfig {
+            splice_max_insts: cap,
+            ..Default::default()
+        });
+        let stats = inliner.run(&mut parsed.module);
+        let report = verify_module(
+            &parsed.module,
+            &VerifierConfig::for_level(VerificationLevel::Full),
+        );
+        assert!(!report.has_errors(), "{report}");
+        if stats.calls_spliced != 0 {
+            let mut pipeline = Pipeline::new();
+            pipeline.add_step(Step::FuncPasses(vec![Pass::Sccp]));
+            pipeline.run(&mut parsed.module);
+            assert_module_verified(&parsed.module);
+            let caller = find_func(&parsed.module, "caller");
+            parsed.module.func_store.view(caller, |func| {
+                let text = FuncWriter::new(caller, func).dump_string();
+                assert!(!text.contains("agg.make"), "{text}");
+                assert!(!text.contains("extract_value"), "{text}");
+            });
+        }
+        stats.calls_spliced
+    };
+
+    assert_eq!(run(source, 4), 2);
+    assert_eq!(run(source, 3), 0);
+    let dynamic = source
+        .replace("v0 10.i256", "v0 v1")
+        .replace("v1 5.i256", "v1 v0");
+    assert_eq!(run(&dynamic, 4), 0);
+    let escapes = source.replace(
+        "func private %path",
+        "declare external %consume(@path) -> i256;\nfunc private %path",
+    );
+    let mixed = escapes.replace(
+        "return v6;",
+        "v7.i256 = call %consume v2;\n        v8.i256 = call %consume v4;\n        return v6;",
+    );
+    assert_eq!(run(&mixed, 4), 0);
+    let escapes = escapes
+        .replace("extract_value v2 0.i256", "call %consume v2")
+        .replace("extract_value v4 0.i256", "call %consume v4");
+    assert_eq!(run(&escapes, 4), 0);
+
+    let array = source
+        .replace("type @path = { i256, i256, i256 };", "")
+        .replace("@path", "[i256; 3]");
+    assert_eq!(run(&array, 4), 2);
+    let indexed = array
+        .replace("extract_value v2 0.i256", "extract_value v2 v0")
+        .replace("extract_value v4 0.i256", "extract_value v4 v1");
+    assert_eq!(run(&indexed, 4), 0);
+
+    // Allow one more instruction so the second use alone rules out the credit.
+    let shared = source.replace(
+        "return v5;",
+        "v6.i256 = extract_value v5 0.i256;\n        return v5;",
+    );
+    assert_ne!(shared, source);
+    assert_eq!(run(&shared, 5), 0);
+    let wide = source
+        .replace("{ i256, i256, i256 }", "{ i256, i256, i256, i256, i256 }")
+        .replace("v4 v1 0.i256;", "v4 v1 0.i256 1.i256 2.i256;");
+    assert_eq!(run(&wide, 4), 0);
+    let projections = source.replace(
+        "return v6;",
+        "v7.i256 = extract_value v2 1.i256;\n        v8.i256 = add v6 v7;\n        return v8;",
+    );
+    assert_ne!(projections, source);
+    assert_eq!(run(&projections, 4), 2);
+}
+
+#[test]
+fn splice_charges_for_residual_work_in_a_borrowed_cursor() {
+    let source = r#"
+target = "evm-ethereum-osaka"
+type @base = { i256 };
+type @cursor = { @base, i256 };
+
+func private %read(noalias nocapture v0.objref<@cursor>) -> @base {
+block0:
+    v1.objref<i256> = obj.proj v0 1.i256;
+    v2.i256 = obj.load v1;
+    v3.objref<@base> = obj.proj v0 0.i256;
+    v4.@base = obj.load v3;
+    v5.i256 = extract_value v4 0.i256;
+    v6.i256 = add v5 v2;
+    v7.i256 = evm_calldata_load v6;
+    v8.@base = agg.make @base v7;
+    v9.i256 = add v2 16.i256;
+    obj.store v1 v9;
+    return v8;
+}
+
+func private %caller(v0.objref<@cursor>) -> @base {
+block0:
+    v1.@base = call %read v0;
+    v2.@base = call %read v0;
+    return v2;
+}
+"#;
+    let count = |src: &str, limit, bonus| {
+        let mut parsed = sonatina_parser::parse_module(src).unwrap();
+        let mut inliner = Inliner::new(InlinerConfig {
+            enable_full_inliner: true,
+            // Isolate the splice decision while computing object effects.
+            max_inlinee_insts: 1,
+            splice_max_insts: limit,
+            scalarization_bonus_cap: bonus,
+            ..Default::default()
+        });
+        inliner.run(&mut parsed.module);
+        assert_module_verified(&parsed.module);
+        dump_module(&parsed.module).matches("call %read").count()
+    };
+    assert_eq!(count(source, 6, 10), 0);
+    assert_eq!(count(source, 5, 10), 2);
+    assert_eq!(count(source, 6, 0), 2);
+    let repeated = source.replace(
+        "v9.i256 = add v2",
+        "v10.i256 = obj.load v1;\n    v9.i256 = add v10",
+    );
+    assert_eq!(count(&repeated, 6, 10), 2);
 }

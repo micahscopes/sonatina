@@ -1,6 +1,7 @@
+use crate::analysis::induction::detect_basic_iv_step;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sonatina_ir::{
-    Function, InstId, InstSetExt, Module, Type, Value, ValueId,
+    BlockId, Function, InstId, InstSetExt, Module, Type, Value, ValueId,
     inst::evm::inst_set::EvmInstKind,
     isa::{Isa, evm::Evm},
     module::{FuncRef, ModuleCtx},
@@ -72,7 +73,9 @@ impl InterprocCtx<'_> {
             let param = *callee_fn.arg_values.get(arg_idx)?;
             let callee_uses =
                 PrivateMallocUseAnalysis::from_arg(callee_fn, &self.module.ctx, isa, param);
-            callee_uses.analyze_bounded_uses_impl(AllocExtent::Bytes(u32::MAX), false, Some(self))
+            callee_uses
+                .analyze_bounded_uses_impl(AllocExtent::Bytes(u32::MAX), false, Some(self))
+                .map(|bounds| bounds.access_end)
         });
         self.visiting.remove(&(callee, arg_idx));
         let cycle_in_subtree = self.hit_cycle;
@@ -82,6 +85,12 @@ impl InterprocCtx<'_> {
         }
         result
     }
+}
+
+#[derive(Default)]
+struct AccessBounds {
+    access_end: u32,
+    read_end: u32,
 }
 
 pub(crate) struct PrivateMallocUseAnalysis<'a> {
@@ -156,13 +165,14 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
     /// allowing derived pointers to be passed as arguments to private callees
     /// in `funcs` when every callee access stays within the remaining bytes of
     /// the allocation and does not observe or escape the pointer.
+    /// Returns an exclusive upper bound on bytes the allocation may expose.
     pub(crate) fn analyze_bounded_private_address_uses_interprocedural(
         &self,
         module: &Module,
         funcs: &FxHashSet<FuncRef>,
         alloc_size: ValueId,
         cache: &mut PrivateArgExtentCache,
-    ) -> Option<()> {
+    ) -> Option<u32> {
         let mut interproc = InterprocCtx {
             module,
             funcs,
@@ -171,7 +181,7 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
             hit_cycle: false,
         };
         self.analyze_bounded_uses_impl(AllocExtent::Value(alloc_size), false, Some(&mut interproc))
-            .map(|_| ())
+            .map(|bounds| bounds.read_end)
     }
 
     fn analyze_bounded_uses_impl(
@@ -179,8 +189,8 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
         alloc_size: AllocExtent,
         exact_heap_base: bool,
         mut interproc: Option<&mut InterprocCtx<'_>>,
-    ) -> Option<u32> {
-        let mut max_end = 0u32;
+    ) -> Option<AccessBounds> {
+        let mut bounds = AccessBounds::default();
         for block in self.function.layout.iter_block() {
             for inst in self.function.layout.iter_inst(block) {
                 if !self.is_origin_inst(inst) && self.inst_uses_derived_value(inst) {
@@ -190,12 +200,17 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
                         exact_heap_base,
                         interproc.as_deref_mut(),
                     )?;
-                    max_end = max_end.max(end);
+                    bounds.access_end = bounds.access_end.max(end);
+                    // Only ordinary stores are discounted. Copies and calls
+                    // conservatively count their entire access extent as read.
+                    if !matches!(self.resolve(inst), EvmInstKind::Mstore(_)) {
+                        bounds.read_end = bounds.read_end.max(end);
+                    }
                 }
             }
         }
 
-        Some(max_end)
+        Some(bounds)
     }
 
     fn compute_derived_values(&mut self) {
@@ -592,7 +607,9 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
         // A dynamic or symbolic extent is bounded when it is exactly the
         // allocation's extent and the access starts at its base. Cyclic or
         // mixed-origin pointer phis cannot establish this exact base.
-        (alloc_size.matches_value(len) && self.derived_const_offset(addr) == Some(0)).then_some(0)
+        // A symbolic full-buffer access leaves no provably unread suffix.
+        (alloc_size.matches_value(len) && self.derived_const_offset(addr) == Some(0))
+            .then_some(u32::MAX)
     }
 
     fn derived_offset_range(&self, value: ValueId) -> Option<(u32, u32)> {
@@ -609,6 +626,119 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
             &mut range_cache,
         )
         .0
+    }
+
+    /// Strength reduction can turn base + i * stride into a second phi.
+    /// Match the pointer and zero-based counter on the same two edges.
+    fn counted_pointer(&self, value: ValueId, inst: InstId) -> Option<(ValueId, u32)> {
+        let f = self.function;
+        if f.dfg.value_ty(value) != Type::I256 {
+            return None;
+        }
+        let header = f.layout.try_inst_block(inst)?;
+        let [a, b] = f.dfg.cast_phi(inst)?.args().as_slice() else {
+            return None;
+        };
+        [(a, b), (b, a)]
+            .into_iter()
+            .find_map(|(&(base, entry), &(next, latch))| {
+                let (_, step) = detect_basic_iv_step(f, value, next)?;
+                let stride = u32::try_from(step.signed_step_i64()?).ok()?;
+                let last = self.last_counter_value(header, entry, latch)?;
+                Some((base, last.checked_mul(stride)?))
+            })
+    }
+
+    fn last_counter_value(&self, header: BlockId, entry: BlockId, latch: BlockId) -> Option<u32> {
+        let f = self.function;
+        if entry == latch || entry == header {
+            return None;
+        }
+        let (br, at_header) = match self.resolve(f.layout.last_inst_of(latch)?) {
+            EvmInstKind::Br(br) if *br.nz_dest() == header && *br.z_dest() != header => (br, false),
+            EvmInstKind::Jump(jump) if *jump.dest() == header && latch != header => {
+                let EvmInstKind::Br(br) = self.resolve(f.layout.last_inst_of(header)?) else {
+                    return None;
+                };
+                (br, true)
+            }
+            _ => return None,
+        };
+        let EvmInstKind::Lt(lt) = self.resolve(f.dfg.value_inst(*br.cond())?) else {
+            return None;
+        };
+        let limit = value_imm_u32(f, *lt.rhs())?;
+        let tested = *lt.lhs();
+        let index = if at_header {
+            tested
+        } else {
+            self.increment_input(tested)?
+        };
+        // A word-sized counter cannot wrap before reaching a u32 limit.
+        let counter = f.dfg.value_inst(index)?;
+        if f.dfg.value_ty(index) != Type::I256 || f.layout.try_inst_block(counter)? != header {
+            return None;
+        }
+        let args = f.dfg.cast_phi(counter)?.args();
+        if args.len() != 2
+            || !args
+                .iter()
+                .any(|&(v, p)| p == entry && value_imm_u32(f, v) == Some(0))
+        {
+            return None;
+        }
+        let &(next, _) = args.iter().find(|(_, p)| *p == latch)?;
+        if !at_header {
+            // The rotated loop always executes once and tests i + 1.
+            return (next == tested).then(|| limit.saturating_sub(1));
+        }
+        if self.increment_input(next)? != index || br.nz_dest() == br.z_dest() {
+            return None;
+        }
+        // If the false edge can reach the latch without another header
+        // visit, the counter could keep advancing after the test failed.
+        // The pointer phi itself is visible on exit, where i == limit.
+        self.excludes_latch(*br.z_dest(), header, latch)
+            .then_some(limit)
+    }
+
+    fn excludes_latch(&self, exit: BlockId, header: BlockId, latch: BlockId) -> bool {
+        let mut work = vec![exit];
+        let mut seen = FxHashSet::default();
+        let mut budget = MAX_OFFSET_QUERY_VISITS;
+        while let Some(block) = work.pop() {
+            if block == latch {
+                return false;
+            }
+            if block == header || !seen.insert(block) {
+                continue;
+            }
+            let Some(term) = self.function.layout.last_inst_of(block) else {
+                return false;
+            };
+            if let Some(branch) = self.function.dfg.branch_info(term) {
+                let dests = branch.dests();
+                let Some(remaining) = budget.checked_sub(dests.len()) else {
+                    return false;
+                };
+                budget = remaining;
+                work.extend(dests);
+            }
+        }
+        true
+    }
+
+    fn increment_input(&self, value: ValueId) -> Option<ValueId> {
+        let f = self.function;
+        let EvmInstKind::Add(add) = self.resolve(f.dfg.value_inst(value)?) else {
+            return None;
+        };
+        let (a, b) = (*add.lhs(), *add.rhs());
+        if value_imm_u32(f, b) == Some(1) {
+            Some(a)
+        } else {
+            (value_imm_u32(f, a) == Some(1)).then_some(b)
+        }
     }
 
     fn derived_offset_range_impl(
@@ -698,6 +828,20 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
                         derived_cache,
                         range_cache,
                     ),
+                    EvmInstKind::Phi(_)
+                        if let Some((base, delta)) = self.counted_pointer(value, *inst) =>
+                    {
+                        let (range, cycle) = self.derived_offset_range_impl(
+                            base,
+                            visiting,
+                            derived_cache,
+                            range_cache,
+                        );
+                        (
+                            range.and_then(|(lo, hi)| Some((lo, hi.checked_add(delta)?))),
+                            cycle,
+                        )
+                    }
                     EvmInstKind::Phi(phi) => {
                         let mut args = phi.args().iter();
                         if let Some((first, _)) = args.next() {
@@ -1035,7 +1179,7 @@ impl<'a> PrivateMallocUseAnalysis<'a> {
         Some((a_lo - b_hi, a_hi - b_lo))
     }
 
-    fn derived_const_offset(&self, value: ValueId) -> Option<i64> {
+    pub(super) fn derived_const_offset(&self, value: ValueId) -> Option<i64> {
         let mut cache = FxHashMap::default();
         self.derived_const_offset_impl(value, &mut FxHashSet::default(), &mut cache)
             .0

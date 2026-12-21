@@ -43,6 +43,8 @@ pub(crate) enum DenseJumpTableMode {
     Disabled,
     /// Existing dense jump tables: bounded `>= 5` cases or unbounded `>= 9` cases.
     Standard,
+    /// Only bounded switches that save bytes even before relative compression.
+    Compact,
     /// Existing dense jump tables plus profitable bounded 4-target (`0..=3`,
     /// `ub == 3`, 4 distinct reachable outcomes) tables priced against `runs`.
     StandardWithFourTarget(RunsTarget),
@@ -51,8 +53,8 @@ pub(crate) enum DenseJumpTableMode {
 impl DenseJumpTableMode {
     /// Derives jump-table eligibility once per effective function policy.
     ///
-    /// - Non-`Auto` strategies (`Linear`, `Tree`) and `Finite(0)` (min-size /
-    ///   size recovery) always disable jump tables.
+    /// - Explicit linear and tree strategies disable packed tables.
+    /// - Size optimization uses bounded, byte-profitable tables only.
     /// - `Auto` + `Speed` with an explicit non-min-size [`RunsTarget`] enables
     ///   standard tables plus bounded 4-target tables priced against `runs`.
     /// - `Auto` + `Speed` without an explicit cost policy (ordinary O1/O2), or
@@ -67,7 +69,8 @@ impl DenseJumpTableMode {
             return Self::Disabled;
         }
         match (profile, effective_runs) {
-            (_, Some(runs)) if runs.is_min_size() => Self::Disabled,
+            (LateCleanupProfile::Off, Some(RunsTarget::Finite(0))) => Self::Disabled,
+            (LateCleanupProfile::Size, None) | (_, Some(RunsTarget::Finite(0))) => Self::Compact,
             (LateCleanupProfile::Speed, Some(runs)) => Self::StandardWithFourTarget(runs),
             (_, Some(_)) => Self::Standard,
             (LateCleanupProfile::Speed, None) => Self::Standard,
@@ -79,10 +82,20 @@ impl DenseJumpTableMode {
         !matches!(self, Self::Disabled)
     }
 
+    /// A nonzero linear case needs at least PUSH1, EQ, PUSH1 and JUMPI
+    /// (six bytes). Discount one case for a cheaper zero test and a possible
+    /// new JUMPDEST at the default. Charge the full uncompressed dispatch.
+    /// Key counts survive edge splitting even when target identities change.
+    pub(crate) fn admits_keys(self, cases: usize, upper: Option<u64>) -> bool {
+        self != Self::Compact
+            || (upper.is_some_and(|n| n < MAX_DENSE_ENTRIES as u64)
+                && cases.saturating_sub(1) as u64 * 6 >= ABS16_DISPATCH_BYTES)
+    }
+
     pub(crate) const fn four_target_runs(self) -> Option<RunsTarget> {
         match self {
             Self::StandardWithFourTarget(runs) => Some(runs),
-            Self::Disabled | Self::Standard => None,
+            Self::Disabled | Self::Standard | Self::Compact => None,
         }
     }
 }
@@ -301,6 +314,11 @@ pub(crate) fn dense_jump_table_for_mode(
     }
 
     let ub = known_u64_upper_bound(func, scrutinee, 4);
+    if !mode.admits_keys(cases.len(), ub)
+        || (mode == DenseJumpTableMode::Compact && ub.is_some_and(|n| n < max_key as u64))
+    {
+        return None;
+    }
     if cases.len() >= MIN_BOUNDED_DENSE_CASES {
         let (table_len, needs_bounds_check) = match ub {
             Some(ub) if ub < MAX_DENSE_ENTRIES as u64 => {
@@ -393,6 +411,14 @@ fn low_bit_mask(bits: usize) -> U256 {
     }
 }
 
+// Before legalization some producers, such as object loads, have no
+// machine instruction. Treat those as unknown in both range queries.
+fn machine_producer(func: &Function, inst: InstId) -> Option<EvmMachineInstKind<'_>> {
+    let is = EvmMachine::new(func.ctx().triple).inst_set();
+    let inst = func.dfg.inst(inst);
+    is.contains_inst(inst).then(|| is.resolve_inst(inst))
+}
+
 fn known_u256_possible_ones(func: &Function, value: ValueId, depth: u8) -> U256 {
     let Some(width) = type_bit_width(func.dfg.value_ty(value)) else {
         return U256::MAX;
@@ -407,8 +433,10 @@ fn known_u256_possible_ones(func: &Function, value: ValueId, depth: u8) -> U256 
     let Some(inst) = func.dfg.value_inst(value) else {
         return ty_mask;
     };
-    let is = EvmMachine::new(func.ctx().triple).inst_set();
-    match is.resolve_inst(func.dfg.inst(inst)) {
+    let Some(producer) = machine_producer(func, inst) else {
+        return ty_mask;
+    };
+    match producer {
         EvmMachineInstKind::And(and) => {
             known_u256_possible_ones(func, *and.lhs(), depth - 1)
                 & known_u256_possible_ones(func, *and.rhs(), depth - 1)
@@ -511,8 +539,7 @@ fn known_u64_arith_upper_bound(func: &Function, value: ValueId, depth: u8) -> Op
         return None;
     }
     let inst = func.dfg.value_inst(value)?;
-    let is = EvmMachine::new(func.ctx().triple).inst_set();
-    match is.resolve_inst(func.dfg.inst(inst)) {
+    match machine_producer(func, inst)? {
         EvmMachineInstKind::Shr(shr) => {
             let bits = func.dfg.value_imm(*shr.bits())?.as_i256().to_u256();
             if bits >= U256::from(256u16) {
@@ -1042,7 +1069,7 @@ mod tests {
                 LateCleanupProfile::Speed,
                 Some(RunsTarget::Finite(0)),
             ),
-            DenseJumpTableMode::Disabled
+            DenseJumpTableMode::Compact
         );
         assert_eq!(
             DenseJumpTableMode::for_policy(
@@ -1050,7 +1077,7 @@ mod tests {
                 LateCleanupProfile::Size,
                 None,
             ),
-            DenseJumpTableMode::Disabled
+            DenseJumpTableMode::Compact
         );
         assert_eq!(
             DenseJumpTableMode::for_policy(
@@ -1058,7 +1085,7 @@ mod tests {
                 LateCleanupProfile::Size,
                 Some(RunsTarget::Finite(0)),
             ),
-            DenseJumpTableMode::Disabled
+            DenseJumpTableMode::Compact
         );
         assert_eq!(
             DenseJumpTableMode::for_policy(

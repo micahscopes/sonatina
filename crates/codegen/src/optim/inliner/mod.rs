@@ -263,8 +263,8 @@ pub struct InlineStats {
     /// chain, which would unroll its recursion.
     pub skipped_inline_history: usize,
     pub skipped_recursive_guard: usize,
-    /// Calls to a callee over the block or instruction cap. A call that
-    /// exceeds several limits counts against the first of these four.
+    /// Calls to a callee over the block or instruction cap. A deferred
+    /// block check after specialization follows depth and growth checks.
     pub skipped_inlinee_size: usize,
     /// Calls to a callee at the inline depth limit.
     pub skipped_depth: usize,
@@ -418,11 +418,12 @@ impl Inliner {
                     });
 
                     let callee_calls = call_counts.get(&site.callee).copied().unwrap_or(0);
-                    let (known_arg_mask, known_args) =
+                    let (known_arg_mask, known_args, result_used) =
                         module.func_store.view(caller_ref, |caller| {
                             (
                                 callsite_known_arg_mask(caller, site.call_inst),
                                 callsite_known_args(caller, site.call_inst),
+                                matches!(caller.dfg.inst_results(site.call_inst), [result] if caller.dfg.users_num(*result) != 0),
                             )
                         });
 
@@ -456,13 +457,33 @@ impl Inliner {
                         scalarizable_returns = closed_returns;
                     };
 
+                    let splice_site = trivial::SpliceSite {
+                        callee_calls,
+                        reconstruction_insts,
+                        local_arg: !recursive_callsite
+                            && self.config.scalarization_bonus_cap > 0
+                            && local_object_args
+                                .as_ref()
+                                .and_then(|a| a.get(&site.callee))
+                                .is_some_and(|args| args.contains_key(&0)),
+                        // Constant indices alone let the pack fold. Since splicing
+                        // bypasses the growth budget, limit the extra allowance to
+                        // calls where a known argument may also simplify the fields.
+                        projects_result: callee_calls > 1
+                            && !recursive_callsite
+                            && result_used
+                            && !known_args.is_empty()
+                            && self.config.enable_single_block_splice
+                            && module.func_store.view(caller_ref, |caller| {
+                                trivial::only_projects_result(caller, site.call_inst)
+                            }),
+                    };
                     let trivial_plan = if let Some(callee) = snapshot_callee {
                         trivial::analyze_callee(
                             module,
                             site.callee,
                             callee,
-                            callee_calls,
-                            reconstruction_insts,
+                            splice_site,
                             &self.config,
                             &mut stats,
                         )
@@ -472,8 +493,7 @@ impl Inliner {
                                 module,
                                 site.callee,
                                 callee,
-                                callee_calls,
-                                reconstruction_insts,
+                                splice_site,
                                 &self.config,
                                 &mut stats,
                             )
@@ -545,6 +565,7 @@ impl Inliner {
                             local_object_args: local_object_args.as_ref(),
                             object_effects: object_effects.as_ref(),
                             known_args: &known_args,
+                            result_used,
                         },
                         cost::InlineRequest {
                             callee_ref: site.callee,
@@ -988,8 +1009,12 @@ func public %caller(v0.i256) {{
                     &module,
                     site.callee,
                     callee,
-                    counts[&site.callee],
-                    0,
+                    trivial::SpliceSite {
+                        callee_calls: counts[&site.callee],
+                        reconstruction_insts: 0,
+                        projects_result: false,
+                        local_arg: false,
+                    },
                     &InlinerConfig::default(),
                     &mut stats,
                 )

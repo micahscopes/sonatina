@@ -5,7 +5,7 @@ use crate::{
     object::lowering::{MachinePassKind, StepKind},
     optim::{
         const_args::specialize_const_args,
-        pipeline::{Pass, run_function_pass_round},
+        pipeline::{Pass, PassScope, run_function_pass_round},
         steps::StepRecorder,
         switch_formation::SwitchFormation,
     },
@@ -84,11 +84,10 @@ pub(crate) fn run_machine_opt_pipeline_with_policy(
         module,
         MACHINE_PASSES,
         &mut func_behavior_dirty,
-        Some(funcs),
-        recorder.as_deref_mut(),
+        PassScope::Machine(funcs, recorder.as_deref_mut()),
     );
     match (switch_strategy, cost_policy) {
-        (SwitchLoweringStrategy::Auto, Some(policy)) if !policy.is_min_size() => {
+        (SwitchLoweringStrategy::Auto, Some(policy)) => {
             let kind = (MachinePassKind::LowerSwitches, StepKind::LowerSwitches);
             StepRecorder::run_pass_with_ref(
                 recorder.as_deref_mut(),
@@ -116,8 +115,8 @@ pub(crate) fn run_machine_opt_pipeline_with_policy(
                 },
             );
         }
-        (SwitchLoweringStrategy::Auto, Some(_)) | (SwitchLoweringStrategy::Linear, _) => {}
-        (SwitchLoweringStrategy::Auto, None) if profile != LateCleanupProfile::Speed => {}
+        (SwitchLoweringStrategy::Linear, _) => {}
+        (SwitchLoweringStrategy::Auto, None) if profile == LateCleanupProfile::Off => {}
         (SwitchLoweringStrategy::Auto, None) | (SwitchLoweringStrategy::Tree, _) => {
             let jump_table_mode = DenseJumpTableMode::for_policy(switch_strategy, profile, None);
             let kind = (MachinePassKind::LowerSwitches, StepKind::LowerSwitches);
@@ -129,7 +128,9 @@ pub(crate) fn run_machine_opt_pipeline_with_policy(
                         reach_depth,
                     );
                 }
-                lower_switches(function, reach_depth, jump_table_mode, imm_mode);
+                if jump_table_mode != DenseJumpTableMode::Compact {
+                    lower_switches(function, reach_depth, jump_table_mode, imm_mode);
+                }
             });
         }
     }
@@ -145,8 +146,17 @@ pub(crate) fn run_machine_opt_pipeline_with_policy(
         });
     }
     let kind = (MachinePassKind::CoalesceCopies, StepKind::CoalesceCopies);
-    StepRecorder::run_pass(recorder, module, funcs, kind, |function| {
+    StepRecorder::run_pass(recorder.as_deref_mut(), module, funcs, kind, |function| {
         coalesce_machine_copies(function);
     });
+    if profile != LateCleanupProfile::Off {
+        let kind = (
+            MachinePassKind::ScheduleHashStores,
+            StepKind::ScheduleHashStores,
+        );
+        StepRecorder::run_pass(recorder, module, funcs, kind, |function| {
+            super::schedule::schedule_hash_stores(function);
+        });
+    }
     verify_machine_module(module, funcs)
 }

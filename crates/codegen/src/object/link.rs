@@ -3,7 +3,7 @@ use crate::{
         EvmBackend, EvmPreparedSection, PushWidthPolicy, opcode::OpCode, record_section_lowering,
     },
     machinst::{
-        assemble::{CodeUnitOwner, ObjectLayout},
+        assemble::{CodeUnitOwner, LayoutError, ObjectLayout},
         lower::LoweredFunction,
         vcode::{SymFixup, SymFixupKind, VCodeFixup, VCodeInst},
     },
@@ -32,6 +32,7 @@ use super::{
 
 #[derive(Debug)]
 pub(crate) enum LinkSectionError {
+    Layout(LayoutError),
     Backend { func: FuncRef, error: String },
     BackendFixup { owner: CodeUnitOwner, error: String },
     Link(String),
@@ -243,6 +244,7 @@ pub(crate) fn link_section(
     opts: &CompileOptions,
 ) -> Result<SectionArtifact, LinkSectionError> {
     const MAX_ITERS: usize = 64;
+    const SECTION_BASE: u32 = 0;
     let module = prepared.module();
     let funcs = prepared.funcs();
     let data_plan = SectionDataPlan::build(module, data).map_err(LinkSectionError::Link)?;
@@ -273,8 +275,13 @@ pub(crate) fn link_section(
         lowered_funcs.push((func, lowered));
     }
 
+    let mut direct = crate::isa::evm::DirectTable::default();
     let section_units = backend
-        .post_lower_section(prepared, &mut lowered_funcs)
+        .post_lower_section_for_link(
+            prepared,
+            &mut lowered_funcs,
+            (SECTION_BASE == 0).then_some(&mut direct),
+        )
         .map_err(|error| LinkSectionError::Backend {
             func: funcs[0],
             error,
@@ -289,7 +296,7 @@ pub(crate) fn link_section(
         .map(|(func, lowered)| (func, lowered.vcode, lowered.block_order))
         .collect();
 
-    let mut layout = ObjectLayout::new(layout_funcs, section_units, 0);
+    let mut layout = ObjectLayout::new(layout_funcs, section_units, SECTION_BASE);
 
     for iter in 0..MAX_ITERS {
         let _span = debug_span!("sonatina.codegen.link_section.relaxation_iter", iter).entered();
@@ -301,7 +308,7 @@ pub(crate) fn link_section(
                         backend.update_opcode_with_label(opcode, label_offset)
                     },
                     &mut |opcode, bytes| backend.update_opcode_with_immediate_bytes(opcode, bytes),
-                    0,
+                    SECTION_BASE,
                 )
                 .map_err(|error| LinkSectionError::Link(error.to_string()))?
             {}
@@ -327,7 +334,7 @@ pub(crate) fn link_section(
                         &mut |opcode, bytes| {
                             backend.update_opcode_with_immediate_bytes(opcode, bytes)
                         },
-                        0,
+                        SECTION_BASE,
                     )
                     .map_err(|error| LinkSectionError::Link(error.to_string()))?
                 {}
@@ -335,7 +342,19 @@ pub(crate) fn link_section(
 
             layout
                 .validate_jump_tables()
-                .map_err(|error| LinkSectionError::Link(error.to_string()))?;
+                .map_err(LinkSectionError::Layout)?;
+
+            for &(inst, expected) in &direct.targets {
+                let entry = layout
+                    .func_layout(layout_func_refs[0])
+                    .expect("section entry");
+                let actual = entry.insn_offset(inst);
+                if actual != u32::from(expected) {
+                    return Err(LinkSectionError::Link(format!(
+                        "direct jump table target {inst:?} moved during layout from {expected} to {actual}"
+                    )));
+                }
+            }
 
             let bytes = {
                 let _span = debug_span!(
@@ -386,7 +405,18 @@ pub(crate) fn link_section(
             };
 
             let lowering = if opts.emit_lowering {
-                record_section_lowering(prepared, &layout, &symtab)
+                use super::lowering::CodeLabel;
+                record_section_lowering(prepared, &layout, &symtab).map(|mut record| {
+                    // A VCode label can only name instructions in its own function.
+                    // Resolve cross-function redirects at section scope instead.
+                    for &(caller, block) in &direct.moved {
+                        let func = module.ctx.func_sig(caller, |sig| sig.name().to_string());
+                        record
+                            .redirects
+                            .push((CodeLabel::Block { func, block }, CodeLabel::Inst));
+                    }
+                    record
+                })
             } else {
                 None
             };

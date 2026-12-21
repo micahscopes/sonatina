@@ -1,4 +1,5 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use sonatina_ir::{
     BlockId, Function, InstId, InstSetExt, Module, Type, Value, ValueId,
     cfg::ControlFlowGraph,
@@ -7,10 +8,14 @@ use sonatina_ir::{
     module::{FuncRef, ModuleCtx},
 };
 
-use crate::{cfg_scc::CfgSccAnalysis, module_analysis::CallGraphSchedule};
+use crate::{
+    cfg_scc::CfgSccAnalysis,
+    module_analysis::CallGraphSchedule,
+    optim::load_store::{WordTailMask, word_tail_mask},
+};
 
 use super::{
-    EvmBackend,
+    EvmBackend, LateCleanupProfile,
     malloc_plan::compute_malloc_escape_kinds_for_function,
     prepare::function_free_ptr_slot_facts,
     private_malloc::{PrivateArgExtentCache, PrivateMallocUseAnalysis},
@@ -90,7 +95,7 @@ pub(crate) fn promote_local_mallocs(
                 &func_set,
                 function,
                 &module.ctx,
-                &backend.isa,
+                backend,
                 ptr_escape,
                 max_bytes,
                 preferred_bytes,
@@ -140,7 +145,7 @@ pub(crate) fn promote_local_mallocs(
     // Pass 2: admit Tier-2 oversized (`> 1,024 B`) candidates only when they
     // cannot raise the static arena base or displace allocas on a non-reverting
     // bypass path (either inside the same function or in another function).
-    let mut promotions: Vec<(FuncRef, Vec<(InstId, u32)>)> = Vec::new();
+    let mut promotions = Vec::new();
     for &func in funcs {
         let other_has_mem = funcs_with_mem.iter().any(|&other| other != func);
         let state = func_states.get_mut(&func).expect("state computed");
@@ -150,7 +155,8 @@ pub(crate) fn promote_local_mallocs(
                 module.func_store.view(func, |function| {
                     let mut cfg = ControlFlowGraph::new();
                     cfg.compute(function);
-                    for &(inst, block, size) in &state.tier2_candidates {
+                    for (block, promotion) in state.tier2_candidates.drain(..) {
+                        let size = promotion.size;
                         let Some(next_total) = state.promoted_bytes.checked_add(size) else {
                             continue;
                         };
@@ -175,7 +181,7 @@ pub(crate) fn promote_local_mallocs(
                             continue;
                         }
                         state.promoted_bytes = next_total;
-                        state.selected.push((inst, size));
+                        state.selected.push(promotion);
                     }
                 });
             }
@@ -191,18 +197,32 @@ pub(crate) fn promote_local_mallocs(
 
     for (func, to_promote) in promotions {
         module.func_store.modify(func, |function| {
-            for (inst, size) in to_promote {
-                rewrite_malloc_to_alloca(function, &backend.isa, inst, size);
+            for promotion in to_promote {
+                for (value, mask) in promotion.masks {
+                    function.dfg.change_to_alias(value, mask.raw);
+                    for dead in [value, mask.shifted] {
+                        let inst = function.dfg.value_inst(dead).expect("matched shift");
+                        function.layout.remove_inst(inst);
+                        function.erase_inst(inst);
+                    }
+                }
+                rewrite_malloc_to_alloca(function, &backend.isa, promotion.inst, promotion.size);
             }
         });
     }
     true
 }
 
+struct Promotion {
+    inst: InstId,
+    size: u32,
+    masks: Vec<(ValueId, WordTailMask)>,
+}
+
 struct FuncPromotionState {
-    selected: Vec<(InstId, u32)>,
+    selected: Vec<Promotion>,
     dead_insts: FxHashSet<InstId>,
-    tier2_candidates: Vec<(InstId, BlockId, u32)>,
+    tier2_candidates: Vec<(BlockId, Promotion)>,
     promoted_bytes: u32,
     max_func_bytes: u32,
     section_callees: Vec<FuncRef>,
@@ -223,13 +243,14 @@ fn collect_func_promotion_state(
     func_set: &FxHashSet<FuncRef>,
     function: &Function,
     module_ctx: &ModuleCtx,
-    isa: &Evm,
+    backend: &EvmBackend,
     ptr_escape: &PtrEscapeSummaries,
     max_bytes: u32,
     preferred_bytes: u32,
     max_func_bytes: u32,
     arg_extent_cache: &mut PrivateArgExtentCache,
 ) -> FuncPromotionState {
+    let isa = &backend.isa;
     let mut section_callees = Vec::new();
     let mut calls_outside_section = false;
     let mut has_alloca = false;
@@ -288,37 +309,48 @@ fn collect_func_promotion_state(
         let escape_kinds =
             compute_malloc_escape_kinds_for_function(function, module_ctx, isa, ptr_escape, &prov);
 
-        let is_eligible_private = |inst: InstId,
-                                   block: BlockId,
-                                   size_value: ValueId,
-                                   arg_extent_cache: &mut PrivateArgExtentCache|
-         -> bool {
+        let mut plan = |inst: InstId, block: BlockId, size: u32, size_value: ValueId| {
             if sccs
                 .scc_of(block)
                 .is_some_and(|scc| sccs.scc_data(scc).is_cycle)
                 || escape_kinds.get(&inst).is_some_and(|kinds| kinds.escapes())
             {
-                return false;
+                return None;
             }
             let uses = PrivateMallocUseAnalysis::new(function, module_ctx, isa, inst);
-            // Memory planning handles fixed terminal buffers for return and revert.
-            // Approve payload writes follow the ordinary memory rules (E7).
-            let feeds_exit = function.layout.iter_all_insts().any(|user| {
-                uses.inst_uses_derived_value(user)
-                    && matches!(
-                        isa.inst_set().resolve_inst(function.dfg.inst(user)),
-                        EvmInstKind::EvmReturn(_) | EvmInstKind::EvmRevert(_)
-                    )
-            });
-            !feeds_exit
-                && uses
-                    .analyze_bounded_private_address_uses_interprocedural(
-                        module,
-                        func_set,
-                        size_value,
-                        arg_extent_cache,
-                    )
-                    .is_some()
+            // Rewrite in first-store order when several masks share a raw word.
+            let mut mask_candidates = IndexMap::<_, _, FxBuildHasher>::default();
+            for user in function.layout.iter_all_insts() {
+                if !uses.inst_uses_derived_value(user) {
+                    continue;
+                }
+                match isa.inst_set().resolve_inst(function.dfg.inst(user)) {
+                    // Memory planning handles fixed terminal buffers for return and revert.
+                    // Approve payload writes follow the ordinary memory rules (E7).
+                    EvmInstKind::EvmReturn(_) | EvmInstKind::EvmRevert(_) => return None,
+                    EvmInstKind::Mstore(store)
+                        if backend.late_cleanup_profile != LateCleanupProfile::Off
+                            && *store.ty() == Type::I256
+                            && let Some(mask) = word_tail_mask(function, *store.value()) =>
+                    {
+                        mask_candidates.insert(*store.value(), mask);
+                    }
+                    _ => {}
+                }
+            }
+            let read_end = uses.analyze_bounded_private_address_uses_interprocedural(
+                module,
+                func_set,
+                size_value,
+                arg_extent_cache,
+            )?;
+            let masks = mask_candidates
+                .into_iter()
+                .filter(|(value, mask)| {
+                    can_remove_mask(function, isa, &uses, read_end, *value, mask)
+                })
+                .collect();
+            Some(Promotion { inst, size, masks })
         };
 
         // Erase dead mallocs first so selection order never depends on block layout.
@@ -328,11 +360,11 @@ fn collect_func_promotion_state(
                 .inst_result(inst)
                 .expect("evm_malloc has a result");
             if function.dfg.users(result).next().is_none()
-                && is_eligible_private(inst, block, size_value, arg_extent_cache)
+                && let Some(promotion) = plan(inst, block, size, size_value)
             {
                 dead_insts.insert(inst);
                 selected_insts.insert(inst);
-                selected.push((inst, size));
+                selected.push(promotion);
             }
         }
 
@@ -347,12 +379,12 @@ fn collect_func_promotion_state(
             if next_total > max_func_bytes {
                 continue;
             }
-            if !is_eligible_private(inst, block, size_value, arg_extent_cache) {
+            let Some(promotion) = plan(inst, block, size, size_value) else {
                 continue;
-            }
+            };
             promoted_bytes = next_total;
             selected_insts.insert(inst);
-            selected.push((inst, size));
+            selected.push(promotion);
         }
 
         // Collect eligible Tier-2 (`preferred_bytes < size <= max_bytes`) live candidates.
@@ -360,10 +392,10 @@ fn collect_func_promotion_state(
             if selected_insts.contains(&inst) || size <= preferred_bytes {
                 continue;
             }
-            if !is_eligible_private(inst, block, size_value, arg_extent_cache) {
+            let Some(promotion) = plan(inst, block, size, size_value) else {
                 continue;
-            }
-            tier2_candidates.push((inst, block, size));
+            };
+            tier2_candidates.push((block, promotion));
         }
     }
 
@@ -380,9 +412,7 @@ fn collect_func_promotion_state(
         }
         !malloc_only_feeds_revert(function, module_ctx, isa, site.inst)
     });
-    let has_live_promoted = selected
-        .iter()
-        .any(|&(inst, _)| !dead_insts.contains(&inst));
+    let has_live_promoted = selected.iter().any(|p| !dead_insts.contains(&p.inst));
     let has_live_alloca = has_alloca || has_live_promoted;
     let direct_memory_hazard =
         has_live_non_revert_malloc || has_live_alloca || calls_outside_section;
@@ -398,6 +428,37 @@ fn collect_func_promotion_state(
         has_live_alloca,
         direct_memory_hazard,
     }
+}
+
+/// Branches can share a mask. Remove both shifts only if every use stores
+/// the word into the same private allocation with the changed suffix unread.
+/// The promotion proof already bounds the entire store, even for callees.
+fn can_remove_mask(
+    function: &Function,
+    isa: &Evm,
+    uses: &PrivateMallocUseAnalysis<'_>,
+    read_end: u32,
+    value: ValueId,
+    mask: &WordTailMask,
+) -> bool {
+    function.dfg.users_num(mask.shifted) == 1
+        && function.dfg.users(value).all(|&user| {
+            let EvmInstKind::Mstore(store) = isa.inst_set().resolve_inst(function.dfg.inst(user))
+            else {
+                return false;
+            };
+            // A range's maximum offset proves the store fits, but cannot prove
+            // that every execution leaves the readable prefix unchanged.
+            function.layout.is_inst_inserted(user)
+                && *store.ty() == Type::I256
+                && *store.value() == value
+                && *store.addr() != value
+                && uses
+                    .derived_const_offset(*store.addr())
+                    .is_some_and(|offset| {
+                        offset + i64::from(32 - mask.tail_bytes) >= i64::from(read_end)
+                    })
+        })
 }
 
 fn malloc_only_feeds_revert(
@@ -566,7 +627,13 @@ mod tests {
     use super::{super::test_util::osaka_backend, *};
     use crate::isa::evm::compute_ptr_escape_summaries;
 
-    fn run_promotion_impl(run: &str, others: &str, verify: bool) -> (Vec<u32>, Vec<usize>) {
+    fn with_promotion<T>(
+        run: &str,
+        others: &str,
+        verify: bool,
+        backend: &EvmBackend,
+        inspect: impl FnOnce(&Function) -> T,
+    ) -> T {
         let module = parse_module(&format!(
             r#"
 target = "evm-ethereum-osaka"
@@ -582,7 +649,6 @@ func public %run() {{
         if verify {
             verify_module_or_panic(&module, &verify_cfg);
         }
-        let backend = osaka_backend();
         let funcs = module.funcs();
         let summaries = compute_ptr_escape_summaries(&module, &funcs, &backend.isa);
         let run = funcs
@@ -590,11 +656,16 @@ func public %run() {{
             .copied()
             .find(|&func| module.ctx.func_sig(func, |sig| sig.name() == "run"))
             .expect("run exists");
-        promote_local_mallocs(&module, &funcs, &backend, &summaries);
+        promote_local_mallocs(&module, &funcs, backend, &summaries);
         if verify {
             verify_module_or_panic(&module, &verify_cfg);
         }
-        module.func_store.view(run, |function| {
+        module.func_store.view(run, inspect)
+    }
+
+    fn run_promotion_impl(run: &str, others: &str, verify: bool) -> (Vec<u32>, Vec<usize>) {
+        let backend = osaka_backend();
+        with_promotion(run, others, verify, &backend, |function| {
             let mut malloc_sizes = Vec::new();
             let mut alloca_words = Vec::new();
             for inst in function.layout.iter_all_insts() {
@@ -637,11 +708,331 @@ func public %run() {{
         run_promotion_impl(run, others, false).0.len()
     }
 
+    // The last word starts at 112. Clearing its low 192 bits affects [120, 144).
+    fn masked_word(bits: u32) -> String {
+        format!(
+            r#"block0:
+    v0.i256 = evm_calldata_load 0.i256;
+    v1.*i8 = evm_malloc 152.i256;
+    v2.i256 = ptr_to_int v1 i256;
+    v3.i256 = add v2 112.i256;
+    v4.i256 = shr {bits}.i256 v0;
+    v5.i256 = shl {bits}.i256 v4;"#
+        )
+    }
+
+    fn check_mask(run: &str, others: &str, profile: LateCleanupProfile, keep: bool) {
+        let backend = osaka_backend().with_late_cleanup_profile(profile);
+        with_promotion(run, others, true, &backend, |function| {
+            let mut shifts = 0;
+            let mut promoted = false;
+            let mut stores = 0;
+            for inst in function.layout.iter_all_insts() {
+                match backend.isa.inst_set().resolve_inst(function.dfg.inst(inst)) {
+                    EvmInstKind::Alloca(_) => promoted = true,
+                    EvmInstKind::Shr(_) | EvmInstKind::Shl(_) => shifts += 1,
+                    EvmInstKind::Mstore(store) => {
+                        stores += 1;
+                        let def = function.dfg.value_inst(*store.value()).unwrap();
+                        let op = backend.isa.inst_set().resolve_inst(function.dfg.inst(def));
+                        if keep {
+                            assert!(matches!(op, EvmInstKind::Shl(_)));
+                        } else {
+                            assert!(matches!(op, EvmInstKind::EvmCalldataLoad(_)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(promoted && stores != 0);
+            assert_eq!(shifts, if keep { 2 } else { 0 });
+        });
+    }
+
+    #[test]
+    fn promoted_word_respects_private_callee_read_end_and_cleanup_profile() {
+        use LateCleanupProfile::*;
+        let word = masked_word(192);
+        let run = format!(
+            r#"{word}
+    mstore v3 v5 i256;
+    v6.i256 = call %hash v3;
+    evm_sstore 0.i256 v6;
+    return;"#
+        );
+        for (profile, len, keep) in [
+            (Speed, 8, false),
+            (Size, 8, false),
+            (Off, 8, true),
+            (Speed, 9, true),
+        ] {
+            let hash = format!(
+                r#"func private %hash(v0.i256) -> i256 {{
+block0:
+    v1.i256 = evm_keccak256 v0 {len}.i256;
+    return v1;
+}}"#
+            );
+            check_mask(&run, &hash, profile, keep);
+        }
+    }
+
+    #[test]
+    fn shared_mask_requires_every_store_tail_to_be_unread() {
+        let prefix = masked_word(192);
+        for (other, keep) in [(112, false), (111, true)] {
+            let run = format!(
+                r#"{prefix}
+    v6.i1 = is_zero v0;
+    br v6 block1 block2;
+block1:
+    mstore v3 v5 i256;
+    jump block3;
+block2:
+    v7.i256 = add v2 {other}.i256;
+    mstore v7 v5 i256;
+    jump block3;
+block3:
+    v8.i256 = evm_keccak256 v2 120.i256;
+    evm_sstore 0.i256 v8;
+    return;"#
+            );
+            check_mask(&run, "", LateCleanupProfile::Speed, keep);
+        }
+    }
+
+    #[test]
+    fn promoted_mask_keeps_observed_bits_and_shared_shifts() {
+        for (bits, extra, keep) in [
+            (191, "", false),
+            (193, "", true),
+            (192, "evm_sstore 1.i256 v4;", true),
+            (192, "evm_sstore 1.i256 v5;", true),
+        ] {
+            let word = masked_word(bits);
+            let run = format!(
+                r#"{word}
+    mstore v3 v5 i256;
+    {extra}
+    v6.i256 = evm_keccak256 v2 120.i256;
+    evm_sstore 0.i256 v6;
+    return;"#
+            );
+            check_mask(&run, "", LateCleanupProfile::Speed, keep);
+        }
+    }
+
+    #[test]
+    fn maximum_store_offset_does_not_prove_an_unread_tail() {
+        let word = masked_word(192);
+        let run = format!(
+            r#"{word}
+    v6.i256 = and v0 7.i256;
+    v7.i256 = add v6 108.i256;
+    v9.i256 = add v2 v7;
+    mstore v9 v5 i256;
+    v8.i256 = evm_keccak256 v2 120.i256;
+    evm_sstore 0.i256 v8;
+    return;"#
+        );
+        check_mask(&run, "", LateCleanupProfile::Speed, true);
+    }
+
+    #[test]
+    fn mask_shared_with_another_allocation_is_kept() {
+        let word = masked_word(192);
+        let run = format!(
+            r#"{word}
+    mstore v3 v5 i256;
+    v6.*i8 = evm_malloc 2048.i256;
+    v7.i256 = ptr_to_int v6 i256;
+    mstore v7 v5 i256;
+    v8.i256 = evm_keccak256 v7 8.i256;
+    evm_sstore 0.i256 v8;
+    return;"#
+        );
+        // The 152-byte buffer leaves too little budget to promote the second.
+        check_mask(&run, "", LateCleanupProfile::Speed, true);
+    }
+
     const BUFFER: &str = "v1.*i8 = evm_malloc 32.i256;
     v2.i256 = ptr_to_int v1 i256;
     mstore v2 7.i256 i256;
     v3.i256 = mload v2 i256;
     evm_sstore 0.i256 v3;";
+
+    #[test]
+    fn counted_pointer_uses_the_last_access_including_its_width() {
+        let run = r#"block0:
+    v0.*i8 = evm_malloc 82.i256;
+    v1.i256 = ptr_to_int v0 i256;
+    v2.i256 = add v1 10.i256;
+    jump block1;
+block1:
+    v3.i256 = phi (0.i256 block0) (v5 block2);
+    v4.i256 = phi (v6 block2) (v2 block0);
+    jump block2;
+block2:
+    mstore v4 7.i256 i256;
+    v5.i256 = add v3 1.i256;
+    v6.i256 = add v4 20.i256;
+    v7.i1 = lt v5 3.i256;
+    br v7 block1 block3;
+block3:
+    evm_stop;"#;
+        // A single iteration still writes one full word at offset 10.
+        let once = run.replace("lt v5 3.i256", "lt v5 1.i256");
+        for (size, remaining) in [(42, 0), (41, 1)] {
+            let body = once.replace("82.i256", &format!("{size}.i256"));
+            assert_eq!(run_promotion(&body, "").0.len(), remaining);
+        }
+        let narrow = run
+            .replace("v3.i256", "v3.i8")
+            .replace("0.i256 block0", "0.i8 block0")
+            .replace("v5.i256 = add v3 1.i256", "v5.i8 = add v3 1.i8")
+            .replace("lt v5 3.i256", "lt v5 3.i8");
+        assert_eq!(run_promotion(&narrow, "").0.len(), 1);
+
+        // The lower bound must survive the counted increment too.
+        for (delta, remaining) in [(10, 0), (11, 1)] {
+            let body = run.replace(
+                "mstore v4",
+                &format!("v8.i256 = sub v4 {delta}.i256;\n    mstore v8"),
+            );
+            assert_eq!(run_promotion(&body, "").0.len(), remaining);
+        }
+
+        // Three overlapping word stores at offsets 10, 30 and 50.
+        for (from, to) in [
+            ("82.i256", "82.i256"),
+            ("add v4 20.i256", "add 20.i256 v4"),
+            ("add v3 1.i256", "add 1.i256 v3"),
+            ("lt v5 3.i256", "lt v5 0.i256"),
+        ] {
+            assert_eq!(run_promotion(&run.replace(from, to), "").0.len(), 0, "{to}");
+        }
+        for (from, to) in [
+            ("82.i256", "81.i256"),
+            ("lt v5 3.i256", "lt v5 4.i256"),
+            ("lt v5 3.i256", "lt v3 3.i256"),
+            ("lt v5 3.i256", "lt v5 4294967295.i256"),
+            ("br v7 block1 block3", "br v7 block3 block1"),
+            ("br v7 block1 block3", "br v7 block1 block1"),
+            ("add v3 1.i256", "add v3 0.i256"),
+            ("(0.i256 block0)", "(-1.i256 block0)"),
+            ("(v5 block2)", "(v3 block2)"),
+            ("add v4 20.i256", "sub v4 20.i256"),
+            ("evm_stop;", "mstore v6 9.i256 i256;\n    evm_stop;"),
+        ] {
+            assert_eq!(run_promotion(&run.replace(from, to), "").0.len(), 1, "{to}");
+        }
+    }
+
+    #[test]
+    fn header_tested_pointer_includes_the_exit_value() {
+        let run = r#"block0:
+    v0.*i8 = evm_malloc 102.i256;
+    v1.i256 = ptr_to_int v0 i256;
+    v2.i256 = add v1 10.i256;
+    jump block1;
+block1:
+    v3.i256 = phi (0.i256 block0) (v5 block4);
+    v4.i256 = phi (v6 block4) (v2 block0);
+    v7.i1 = lt v3 3.i256;
+    br v7 block2 block3;
+block2:
+    mstore v4 7.i256 i256;
+    jump block4;
+block4:
+    v5.i256 = add v3 1.i256;
+    v6.i256 = add v4 20.i256;
+    jump block1;
+block3:
+    mstore v4 9.i256 i256;
+    evm_stop;"#;
+        // Body offsets 10, 30, 50. The exit writes the word at 70.
+        for (from, to) in [
+            ("102.i256", "102.i256"),
+            ("add v3 1.i256", "add 1.i256 v3"),
+            ("add v4 20.i256", "add 20.i256 v4"),
+        ] {
+            assert_eq!(run_promotion(&run.replace(from, to), "").0.len(), 0, "{to}");
+        }
+        for (from, to) in [
+            ("102.i256", "101.i256"),
+            ("lt v3 3.i256", "lt v3 4294967295.i256"),
+            ("add v3 1.i256", "add v3 0.i256"),
+            ("(0.i256 block0)", "(-1.i256 block0)"),
+            ("br v7 block2 block3", "br v7 block3 block2"),
+            // The exit path rejoins the latch without the true edge.
+            ("evm_stop;", "jump block4;"),
+            ("evm_stop;", "jump block2;"),
+            ("add v4 20.i256", "sub v4 20.i256"),
+        ] {
+            assert_eq!(run_promotion(&run.replace(from, to), "").0.len(), 1, "{to}");
+        }
+        // Entry dominates every reachable latch even though taking the
+        // false edge here bypasses the guard on every increment.
+        let bypass = run
+            .replace("br v7 block2 block3", "br v7 block0 block3")
+            .replace("block2:\n    mstore v4 7.i256 i256;\n    jump block4;", "")
+            .replace("evm_stop;", "jump block4;");
+        assert_eq!(run_promotion(&bypass, "").0.len(), 1);
+
+        let duplicate = run
+            .replace("br v7 block2 block3", "br v7 block2 block2")
+            .replace("mstore v4 9.i256 i256;", "");
+        assert_eq!(run_promotion(&duplicate, "").0.len(), 1);
+
+        let narrow = run
+            .replace("v3.i256", "v3.i8")
+            .replace("0.i256 block0", "0.i8 block0")
+            .replace("v5.i256 = add v3 1.i256", "v5.i8 = add v3 1.i8")
+            .replace("lt v3 3.i256", "lt v3 3.i8");
+        assert_eq!(run_promotion(&narrow, "").0.len(), 1);
+
+        let zero = run.replace("lt v3 3.i256", "lt v3 0.i256");
+        for (size, remaining) in [(42, 0), (41, 1)] {
+            let body = zero.replace("102.i256", &format!("{size}.i256"));
+            assert_eq!(run_promotion(&body, "").0.len(), remaining);
+        }
+    }
+
+    #[test]
+    fn nested_counted_pointers_compose_only_with_a_bounded_base() {
+        // Two rows of three overlapping stores. The last starts at 60 + 40.
+        let run = r#"block0:
+    v0.*i8 = evm_malloc 132.i256;
+    v1.i256 = ptr_to_int v0 i256;
+    jump block1;
+block1:
+    v2.i256 = phi (0.i256 block0) (v9 block3);
+    v3.i256 = phi (v1 block0) (v10 block3);
+    jump block2;
+block2:
+    v4.i256 = phi (0.i256 block1) (v6 block2);
+    v5.i256 = phi (v3 block1) (v7 block2);
+    mstore v5 7.i256 i256;
+    v6.i256 = add v4 1.i256;
+    v7.i256 = add v5 20.i256;
+    v8.i1 = lt v6 3.i256;
+    br v8 block2 block3;
+block3:
+    v9.i256 = add v2 1.i256;
+    v10.i256 = add v3 60.i256;
+    v11.i1 = lt v9 2.i256;
+    br v11 block1 block4;
+block4:
+    evm_stop;"#;
+        assert_eq!(run_promotion(run, "").0.len(), 0);
+        for (from, to) in [
+            ("132.i256", "131.i256"),
+            // A loop-carried inner result makes the base itself cyclic.
+            ("(v10 block3)", "(v7 block3)"),
+        ] {
+            assert_eq!(run_promotion(&run.replace(from, to), "").0.len(), 1);
+        }
+    }
 
     #[test]
     fn promotes_a_buffer_that_runs_once() {

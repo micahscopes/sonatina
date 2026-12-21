@@ -6,12 +6,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use sonatina_ir::{
     Function, GlobalVariableRef, Immediate, Inst, InstAttribution, InstDowncast, InstId, Module,
-    Type, Value, ValueId, inst::control_flow, module::FuncRef,
+    Type, Value, ValueId,
+    inst::{control_flow, data},
+    module::FuncRef,
 };
 
 use crate::{
     cfg_edit::CfgEditor,
     optim::{call_purity::is_nonmutating_returning_call, inst_size},
+    transform::aggregate::shape,
 };
 
 use super::{CallChanges, InlineStats, InlinerConfig};
@@ -109,15 +112,94 @@ struct CollectedSpliceBody {
     body: Vec<TemplateInstSummary>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SpliceSite {
+    pub callee_calls: usize,
+    pub reconstruction_insts: usize,
+    pub projects_result: bool,
+    pub local_arg: bool,
+}
+
+pub(super) fn only_projects_result(func: &Function, call: InstId) -> bool {
+    let Some(result) = func.dfg.inst_result(call) else {
+        return false;
+    };
+    func.dfg.users(result).all(|&user| {
+        func.dfg
+            .downcast::<&data::ExtractValue>(user)
+            .is_some_and(|extract| {
+                *extract.dest() == result && shape::const_u32(&func.dfg, *extract.idx()).is_some()
+            })
+    })
+}
+
+/// For a constant-specialized call used only by field projections, the
+/// final pack folds away after splicing. Charge one instruction for it
+/// and the full cost of computing its fields. Bound the pack itself too.
+fn projected_pack_credit(func: &Function, returns: &[ValueId], limit: usize) -> usize {
+    if let [value] = returns
+        && func.dfg.users_num(*value) == 1
+        && let Some(inst) = func.dfg.value_inst(*value)
+        && let Some(make) = func.dfg.downcast::<&data::AggMake>(inst)
+        && make.values().len() <= limit
+    {
+        return make.values().len().saturating_sub(1);
+    }
+    0
+}
+
+/// A small accessor over a single borrowed object can expose its fields
+/// to scalar replacement. Only credit direct, constant field reads. Keep
+/// charging for all stores, arithmetic, indirect accesses and return packing.
+fn field_read_credit(func: &Function, insts: &[InstId], limit: usize) -> usize {
+    let [root] = func.arg_values.as_slice() else {
+        return 0;
+    };
+    // Splicing bypasses the general growth budget. Bound the raw body too.
+    if insts.len() > limit.saturating_mul(2).saturating_add(1) {
+        return 0;
+    }
+    let mut projections = SmallVec::<[InstId; 4]>::new();
+    for &inst in insts {
+        if func.dfg.call_info(inst).is_some() {
+            return 0;
+        }
+        if let Some(load) = func.dfg.downcast::<&data::ObjLoad>(inst)
+            && let Some(projection) = func.dfg.value_inst(*load.object())
+            && let Some(proj) = func.dfg.downcast::<&data::ObjProj>(projection)
+            && let [base, field] = proj.values().as_slice()
+            && base == root
+            && shape::const_u32(&func.dfg, *field).is_some()
+            && let Some(result) = func.dfg.inst_result(inst)
+            && func
+                .ctx()
+                .size_of(func.dfg.value_ty(result))
+                .is_ok_and(|size| size <= 32)
+        {
+            // A shared projection must only earn credit once, even if
+            // several loads or a subsequent store use its address.
+            if !projections.contains(&projection) {
+                projections.push(projection);
+            }
+        }
+    }
+    (2 * projections.len()).min(limit)
+}
+
 pub(super) fn analyze_callee(
     module: &Module,
     callee_ref: FuncRef,
     callee: &Function,
-    callee_call_count: usize,
-    reconstruction_insts: usize,
+    site: SpliceSite,
     config: &InlinerConfig,
     stats: &mut InlineStats,
 ) -> Option<InlinePlanSummary> {
+    let SpliceSite {
+        callee_calls: callee_call_count,
+        reconstruction_insts,
+        projects_result,
+        local_arg,
+    } = site;
     if !module.ctx.func_linkage(callee_ref).has_definition() {
         stats.skipped_no_body += 1;
         return None;
@@ -190,6 +272,19 @@ pub(super) fn analyze_callee(
             .collect::<Option<ReturnedTemplates>>()?;
         return Some(InlinePlanSummary::RemoveCall { returned });
     }
+
+    // Loaded-field reconstruction may already credit the same fields.
+    let reconstruction_insts = if projects_result && reconstruction_insts == 0 {
+        projected_pack_credit(callee, &ret_values, config.splice_max_insts)
+    } else {
+        reconstruction_insts
+    };
+
+    let reconstruction_insts = if local_arg && callee_call_count > 1 && reconstruction_insts == 0 {
+        field_read_credit(callee, &insts, config.splice_max_insts)
+    } else {
+        reconstruction_insts
+    };
 
     // Pattern D: wrapper forwarding (call; return).
     if insts.len() == 2 && config.enable_wrapper_rewrite {

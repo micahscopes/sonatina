@@ -116,8 +116,10 @@ pub enum Pass {
     /// sequence (native pipelines only).
     LoopUnroll,
     /// Unroll the loops with a constant trip count that unrolling makes no
-    /// larger (size pipelines only).
+    /// larger, leaving runtime-start loops to the runs policy if present.
     LoopUnrollSmall,
+    /// Also lower explicitly requested bounded EVM loops to fallthrough ladders.
+    LoopUnrollEvm,
     /// Loop strength reduction for affine memory addresses.
     LoopStrengthReduce,
     /// Sink pure instructions into the blocks that use their results.
@@ -263,6 +265,11 @@ impl Pass {
             },
             Pass::LoopUnroll => PassInfo {
                 name: "loop_unroll",
+                needs_func_behavior: false,
+                invalidates_func_behavior: true,
+            },
+            Pass::LoopUnrollEvm => PassInfo {
+                name: "loop_unroll_evm",
                 needs_func_behavior: false,
                 invalidates_func_behavior: true,
             },
@@ -569,6 +576,8 @@ const POST_FINAL_POLICY_UNROLL_PASSES: &[Pass] = &[
 enum Loops {
     /// Unroll the loops that unrolling makes no larger, without rotating.
     UnrollSmall,
+    /// Native size builds use only the target-independent unroller.
+    NativeSize,
     /// Rotate, then unroll only when the estimated IR size does not grow.
     RotateAndUnrollSmall,
     /// Rotate, then unroll the one-block loops that run a few times.
@@ -702,10 +711,14 @@ impl Pipeline {
             passes
                 .iter()
                 .filter_map(|&pass| match pass {
-                    Pass::LoopRotate => (loops != Loops::UnrollSmall).then_some(pass),
+                    Pass::LoopRotate => {
+                        matches!(loops, Loops::RotateAndUnrollSmall | Loops::Unroll).then_some(pass)
+                    }
                     Pass::LoopUnroll => match loops {
-                        Loops::UnrollSmall => Some(Pass::LoopUnrollSmall),
-                        Loops::RotateAndUnrollSmall => Some(Pass::LoopUnrollSmall),
+                        Loops::UnrollSmall | Loops::RotateAndUnrollSmall => {
+                            Some(Pass::LoopUnrollEvm)
+                        }
+                        Loops::NativeSize => Some(Pass::LoopUnrollSmall),
                         Loops::Unroll => Some(pass),
                     },
                     _ => Some(pass),
@@ -753,8 +766,9 @@ impl Pipeline {
     /// Size-oriented optimization pipeline preset.
     ///
     /// It uses the same aggressive pass schedule as [`Pipeline::speed`], but
-    /// keeps inlining biased toward avoiding code size growth and skips loop
-    /// rotation. Both EVM presets limit unrolling by estimated IR size.
+    /// keeps inlining biased toward avoiding code size growth and skips
+    /// general loop rotation. Both EVM presets also honor explicit unroll
+    /// hints for short runtime-start loops with a compact jump table.
     pub fn size() -> Self {
         Self::optimized(size_inliner_config(), Loops::UnrollSmall, true)
     }
@@ -763,7 +777,8 @@ impl Pipeline {
     ///
     /// Uses the same pass schedule as [`Pipeline::size`], but widens the
     /// inliner budget for runtime speed and rotates loops before conservatively
-    /// unrolling those whose estimated IR size does not grow.
+    /// unrolling those whose estimated IR size does not grow. Explicit hints
+    /// can also select the bounded jump-table expansion used by size builds.
     pub fn speed() -> Self {
         Self::optimized(speed_inliner_config(), Loops::RotateAndUnrollSmall, true)
     }
@@ -906,7 +921,7 @@ impl Pipeline {
         let mut pipeline = match level {
             OptLevel::O0 => return Self::none(),
             OptLevel::O1 => Self::optimized(native_inliner_config(), Loops::Unroll, false),
-            OptLevel::Os => Self::size(),
+            OptLevel::Os => Self::optimized(size_inliner_config(), Loops::NativeSize, true),
             OptLevel::O2 => Self::optimized(native_inliner_config(), Loops::Unroll, true),
         };
         pipeline.add_step(Step::FuncPasses(vec![
@@ -1048,7 +1063,12 @@ impl Pipeline {
                         pass_count = passes.len()
                     )
                     .entered();
-                    run_function_pass_round(module, passes, &mut func_behavior_dirty, None, None);
+                    run_function_pass_round(
+                        module,
+                        passes,
+                        &mut func_behavior_dirty,
+                        PassScope::Module,
+                    );
                 }
                 Step::DeadArgElim => {
                     let _span = debug_span!("sonatina.optim.pipeline.dead_arg_elim").entered();
@@ -1111,14 +1131,18 @@ impl Default for Pipeline {
     }
 }
 
-/// Runs `passes` over `funcs`, or every function of `module`, reporting
-/// their steps on `funcs` to `recorder` if one records.
+/// The machine round must use the same rewrites with and without a recorder.
+pub(crate) enum PassScope<'a> {
+    Module,
+    Functions(&'a [FuncRef]),
+    Machine(&'a [FuncRef], Option<&'a mut StepRecorder>),
+}
+
 pub(crate) fn run_function_pass_round(
     module: &Module,
     passes: &[Pass],
     func_behavior_dirty: &mut bool,
-    funcs: Option<&[FuncRef]>,
-    mut recorder: Option<&mut StepRecorder>,
+    mut scope: PassScope<'_>,
 ) {
     let mut round_facts = RoundFacts::default();
     for &pass in passes {
@@ -1127,13 +1151,7 @@ pub(crate) fn run_function_pass_round(
             func_behavior::analyze_module(module);
             *func_behavior_dirty = false;
         }
-        let result = run_module_pass(
-            pass,
-            module,
-            funcs,
-            &mut round_facts,
-            recorder.as_deref_mut(),
-        );
+        let result = run_module_pass(pass, module, &mut scope, &mut round_facts);
         if result.changed && result.invalidates_func_behavior {
             *func_behavior_dirty = true;
         }
@@ -1174,9 +1192,8 @@ impl PassResult {
 fn run_module_pass(
     pass: Pass,
     module: &Module,
-    funcs: Option<&[FuncRef]>,
+    scope: &mut PassScope<'_>,
     round_facts: &mut RoundFacts,
-    recorder: Option<&mut StepRecorder>,
 ) -> PassResult {
     let _span = debug_span!("sonatina.optim.pipeline.pass_round", pass = pass.as_str()).entered();
     if pass.needs_object_facts() {
@@ -1199,13 +1216,17 @@ fn run_module_pass(
         FxHashSet::default()
     };
     let changed = AtomicBool::new(false);
+    let machine = matches!(scope, PassScope::Machine(..));
     let run_on = |func_ref: FuncRef, func: &mut Function, log: Option<&mut StepLog>| {
         let _span = debug_span!(
             "sonatina.optim.pipeline.function",
             func_ref = func_ref.as_u32()
         )
         .entered();
-        let mut ctx = PassContext::default();
+        let mut ctx = PassContext {
+            machine,
+            ..Default::default()
+        };
         if run_pass(
             pass,
             Some(func_ref),
@@ -1224,8 +1245,8 @@ fn run_module_pass(
             changed.store(true, Ordering::Relaxed);
         }
     };
-    match (funcs, recorder) {
-        (Some(funcs), Some(recorder)) => {
+    match scope {
+        PassScope::Machine(funcs, Some(recorder)) => {
             let logs = recorder.begin_pass(module, pass.into());
             let logs = sonatina_ir::parallel::map_owned(
                 &module.func_store,
@@ -1239,17 +1260,16 @@ fn run_module_pass(
             );
             recorder.end_pass(logs);
         }
-        (Some(funcs), None) => {
+        PassScope::Functions(funcs) | PassScope::Machine(funcs, None) => {
             sonatina_ir::parallel::for_each(&module.func_store, funcs, |&func_ref| {
                 module
                     .func_store
                     .modify(func_ref, |func| run_on(func_ref, func, None));
             })
         }
-        (None, None) => module
+        PassScope::Module => module
             .func_store
             .par_for_each(|func_ref, func| run_on(func_ref, func, None)),
-        (None, Some(_)) => unreachable!("steps are recorded of the listed functions"),
     }
     PassResult::new(pass, changed.load(Ordering::Relaxed))
 }
@@ -1261,6 +1281,7 @@ fn run_module_pass(
 /// allocation.
 #[derive(Default)]
 struct PassContext {
+    machine: bool,
     cfg: ControlFlowGraph,
     domtree: DomTree,
     lpt: LoopTree,
@@ -1356,7 +1377,11 @@ fn run_pass(
         }
         Pass::KnownBitsSimplify => {
             let _span = trace_span!("sonatina.optim.pipeline.pass.known_bits_simplify").entered();
-            KnownBitsSimplify::new().run_with_steps(func, log)
+            if ctx.machine {
+                KnownBitsSimplify::new().run_machine(func, log)
+            } else {
+                KnownBitsSimplify::new().run(func)
+            }
         }
         Pass::CheckedArithElim => {
             let _span = trace_span!("sonatina.optim.pipeline.pass.checked_arith_elim").entered();
@@ -1556,6 +1581,11 @@ fn run_pass(
         Pass::LoopUnroll => {
             let _span = trace_span!("sonatina.optim.pipeline.pass.loop_unroll").entered();
             LoopUnroll::default().run(func)
+        }
+        Pass::LoopUnrollEvm => {
+            let _span = trace_span!("sonatina.optim.pipeline.pass.loop_unroll_evm").entered();
+            let changed = LoopUnroll::small().run(func);
+            super::loop_unroll::run_hinted_ladders(func) || changed
         }
         Pass::LoopUnrollSmall => {
             let _span = trace_span!("sonatina.optim.pipeline.pass.loop_unroll_small").entered();
@@ -1772,8 +1802,7 @@ block0:
                 &module,
                 &[Pass::AggregateCombine],
                 &mut behavior_dirty,
-                Some(&[helper]),
-                None,
+                PassScope::Functions(&[helper]),
             );
             if change_call {
                 module.func_store.modify(helper, |func| {
@@ -1792,8 +1821,7 @@ block0:
                 &module,
                 &[Pass::AggregateScalarize],
                 &mut behavior_dirty,
-                Some(&[observer]),
-                None,
+                PassScope::Functions(&[observer]),
             );
             assert!(verify_module(&module, &config).is_ok());
             module.func_store.view(observer, |func| {
@@ -3332,7 +3360,7 @@ func private %entry(v0.i32, v1.i32) -> i32 {
         );
         let rotated: Vec<_> = o2
             .iter()
-            .map(|step| step.replace("LoopUnroll, ", "LoopUnrollSmall, "))
+            .map(|step| step.replace("LoopUnroll, ", "LoopUnrollEvm, "))
             .collect();
         assert_eq!(rotated, steps(&Pipeline::speed()));
         assert!(o2.starts_with(&o1));
@@ -3341,7 +3369,11 @@ func private %entry(v0.i32, v1.i32) -> i32 {
         assert_eq!((inline_rounds(&o1), inline_rounds(&o2)), (2, 4));
         assert_eq!(o1.last().map(String::as_str), Some("DeadFuncElim"));
         assert!(Pipeline::native(OptLevel::O0).steps.is_empty());
-        assert_eq!(os, steps(&Pipeline::size()));
+        let evm_size: Vec<_> = os
+            .iter()
+            .map(|step| step.replace("LoopUnrollSmall, ", "LoopUnrollEvm, "))
+            .collect();
+        assert_eq!(evm_size, steps(&Pipeline::size()));
     }
 
     #[test]
@@ -3884,8 +3916,7 @@ block2:
             &module,
             &[Pass::Sccp, Pass::CfgCleanup],
             &mut func_behavior_dirty,
-            Some(&[selected]),
-            None,
+            PassScope::Functions(&[selected]),
         );
 
         module.func_store.view(selected, |func| {
